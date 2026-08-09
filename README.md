@@ -49,7 +49,7 @@ git --version
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/ahmadsurti/AutoSure.git
+git clone https://github.com/ahmadsurti/AutoSure-Streamlit-Based-Garage-and-Vehicles-Management-System.git
 cd AutoSure
 ```
 
