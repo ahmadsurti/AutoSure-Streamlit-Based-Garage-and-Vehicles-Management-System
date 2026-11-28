@@ -25,11 +25,18 @@ def invoice_panel(svc: InvoiceService, invoice) -> None:
     left.markdown(
         f"**Customer:** {invoice.customer.name if invoice.customer else '-'}  \n"
         f"**Work order:** {order.order_number if order else '-'}  \n"
-        f"**Issued:** {invoice.created_at:%d %b %Y} · **Due:** {invoice.due_date or '-'}"
+        + (f"**Customer GSTIN:** {invoice.customer_gstin}  \n" if invoice.customer_gstin else "")
+        + f"**Issued:** {invoice.created_at:%d %b %Y} · **Due:** {invoice.due_date or '-'}"
     )
     right.markdown(
         f"Subtotal {money(invoice.subtotal)}  \n"
-        f"Tax {money(invoice.tax_amount)} · Discount −{money(invoice.discount_amount)}  \n"
+        f"Discount −{money(invoice.discount_amount)} · "
+        + (
+            f"IGST {money(invoice.igst_amount)}"
+            if invoice.igst_amount
+            else f"CGST {money(invoice.cgst_amount)} + SGST {money(invoice.sgst_amount)}"
+        )
+        + "  \n"
         f"**Total {money(invoice.total_amount)} · Paid {money(invoice.amount_paid)} · "
         f"Balance {money(invoice.balance_due)}**"
     )

@@ -25,17 +25,33 @@ def completed_order(db, shop):
 
 
 def test_invoice_totals_with_gst(invoices, completed_order):
-    inv, _ = invoices.create_from_order(completed_order.id, tax_rate=Decimal("0.18"))
+    inv, _ = invoices.create_from_order(completed_order.id)  # ₹1200 labour at 18%
     assert inv.subtotal == Decimal("1200.00")
+    assert (inv.cgst_amount, inv.sgst_amount, inv.igst_amount) == (
+        Decimal("108.00"),
+        Decimal("108.00"),
+        0,
+    )
     assert inv.tax_amount == Decimal("216.00")
     assert inv.total_amount == Decimal("1416.00")
+    assert inv.place_of_supply == "24"
+    assert inv.invoice_number.startswith("INV/") and len(inv.invoice_number) <= 16
     assert inv.status == I.UNPAID
     assert completed_order.status == S.INVOICED
 
 
-def test_uses_configured_tax_rate_by_default(invoices, completed_order):
+def test_out_of_state_business_pays_igst(db, invoices, completed_order, shop):
+    shop.customer.gstin = "27AAPFU0939F1ZV"  # Maharashtra
+    db.commit()
     inv, _ = invoices.create_from_order(completed_order.id)
-    assert inv.tax_rate == Decimal("0.18")
+    assert (inv.cgst_amount, inv.sgst_amount, inv.igst_amount) == (0, 0, Decimal("216.00"))
+    assert inv.customer_gstin == "27AAPFU0939F1ZV"
+
+
+def test_discount_lowers_taxable_value(invoices, completed_order):
+    inv, _ = invoices.create_from_order(completed_order.id, discount=200)
+    assert inv.tax_amount == Decimal("180.00")  # 18% of (1200 - 200)
+    assert inv.total_amount == Decimal("1180.00")
 
 
 def test_only_completed_orders_can_be_invoiced(db, invoices, shop):
@@ -57,16 +73,16 @@ def test_discount_bounds(invoices, completed_order, discount):
 
 
 def test_partial_then_full_payment(invoices, completed_order):
-    inv, _ = invoices.create_from_order(completed_order.id, tax_rate=0)
+    inv, _ = invoices.create_from_order(completed_order.id)  # ₹1416
     invoices.add_payment(inv.id, 500, "cash")
-    assert inv.status == I.PARTIAL and inv.balance_due == Decimal("700.00")
-    invoices.add_payment(inv.id, Decimal("700"), "upi")
+    assert inv.status == I.PARTIAL and inv.balance_due == Decimal("916.00")
+    invoices.add_payment(inv.id, Decimal("916"), "upi")
     assert inv.status == I.PAID and inv.balance_due == 0
 
 
 def test_overpayment_is_tracked(invoices, completed_order):
-    inv, _ = invoices.create_from_order(completed_order.id, tax_rate=0)
-    invoices.add_payment(inv.id, 1300, "cash")
+    inv, _ = invoices.create_from_order(completed_order.id)
+    invoices.add_payment(inv.id, 1516, "cash")
     assert inv.status == I.PAID and inv.overpaid_amount == Decimal("100.00")
 
 
@@ -99,9 +115,9 @@ def test_reading_invoices_does_not_write(db, invoices, completed_order):
 
 
 def test_statistics(invoices, completed_order):
-    inv, _ = invoices.create_from_order(completed_order.id, tax_rate=0)
-    invoices.add_payment(inv.id, 600, "cash")
+    inv, _ = invoices.create_from_order(completed_order.id)
+    invoices.add_payment(inv.id, 708, "cash")
     stats = invoices.get_statistics()
-    assert stats["total_invoiced"] == Decimal("1200.00")
-    assert stats["total_paid"] == Decimal("600.00")
+    assert stats["total_invoiced"] == Decimal("1416.00")
+    assert stats["total_paid"] == Decimal("708.00")
     assert stats["collection_rate"] == 50.0

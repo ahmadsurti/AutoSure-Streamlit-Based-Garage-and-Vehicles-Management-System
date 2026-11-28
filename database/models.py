@@ -50,11 +50,13 @@ class CustomerType(StrEnum):
 
 
 class OrderStatus(StrEnum):
+    ESTIMATE = "estimate"  # a quote: no stock taken until the customer approves
     PENDING = "pending"
     IN_PROGRESS = "in_progress"
     WAITING_PARTS = "waiting_parts"
     COMPLETED = "completed"
     INVOICED = "invoiced"
+    DECLINED = "declined"  # customer said no to the estimate
     CANCELLED = "cancelled"
 
 
@@ -101,6 +103,7 @@ class Customer(Base):
     email = Column(String(100))
     address = Column(Text)
     customer_type = Column(String(20), default=CustomerType.REGULAR)
+    gstin = Column(String(15))  # business customers' GST number (B2B invoices)
     notes = Column(Text)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
@@ -108,6 +111,9 @@ class Customer(Base):
     vehicles = relationship("Vehicle", back_populates="customer")
     service_orders = relationship("ServiceOrder", back_populates="customer")
     invoices = relationship("Invoice", back_populates="customer")
+    activities = relationship(
+        "CustomerActivity", back_populates="customer", order_by="CustomerActivity.created_at.desc()"
+    )
 
     def __repr__(self):
         return f"<Customer {self.id} {self.name}>"
@@ -178,6 +184,8 @@ class ServiceType(Base):
     category = Column(String(50))
     standard_hours = Column(DECIMAL(5, 2), default=1)
     base_price = Column(DECIMAL(10, 2))
+    sac_code = Column(String(8), default="9987")  # GST services code: 9987 = vehicle repair
+    gst_rate = Column(DECIMAL(5, 4), default=Decimal("0.18"), server_default="0.18", nullable=False)
     is_active = Column(Boolean, default=True)
 
     service_items = relationship("ServiceItem", back_populates="service_type")
@@ -200,6 +208,8 @@ class Part(Base):
     reorder_level = Column(Integer, default=10)
     location = Column(String(50))
     supplier = Column(String(100))
+    hsn_code = Column(String(8))  # GST goods code, e.g. 8708 (vehicle parts), 2710 (oils)
+    gst_rate = Column(DECIMAL(5, 4), default=Decimal("0.18"), server_default="0.18", nullable=False)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
@@ -273,6 +283,7 @@ class ServiceItem(Base):
     labor_hours = Column(DECIMAL(5, 2))
     labor_rate = Column(DECIMAL(10, 2))
     labor_cost = Column(DECIMAL(10, 2))
+    gst_rate = Column(DECIMAL(5, 4), default=Decimal("0.18"), server_default="0.18", nullable=False)
     status = Column(String(20), default="pending")
 
     service_order = relationship("ServiceOrder", back_populates="service_items")
@@ -292,6 +303,7 @@ class OrderPart(Base):
     quantity = Column(Integer, nullable=False)
     unit_price = Column(DECIMAL(10, 2), nullable=False)
     total_price = Column(DECIMAL(10, 2), nullable=False)
+    gst_rate = Column(DECIMAL(5, 4), default=Decimal("0.18"), server_default="0.18", nullable=False)
 
     service_order = relationship("ServiceOrder", back_populates="order_parts")
     part = relationship("Part", back_populates="order_parts")
@@ -305,8 +317,13 @@ class Invoice(Base):
     service_order_id = Column(Integer, ForeignKey("service_orders.id"))
     customer_id = Column(Integer, ForeignKey("customers.id"))
     subtotal = Column(DECIMAL(12, 2), nullable=False)
-    tax_rate = Column(DECIMAL(5, 4), default=0)  # 0.1800 = 18%
-    tax_amount = Column(DECIMAL(12, 2), default=0)
+    # GST: CGST + SGST inside the shop's state, IGST across states (see services/gst.py).
+    cgst_amount = Column(DECIMAL(12, 2), default=0)
+    sgst_amount = Column(DECIMAL(12, 2), default=0)
+    igst_amount = Column(DECIMAL(12, 2), default=0)
+    tax_amount = Column(DECIMAL(12, 2), default=0)  # total GST
+    place_of_supply = Column(String(2))  # GST state code, e.g. "24" (Gujarat)
+    customer_gstin = Column(String(15))  # snapshot at invoicing time
     discount_amount = Column(DECIMAL(12, 2), default=0)
     total_amount = Column(DECIMAL(12, 2), nullable=False)
     status = Column(String(20), default=InvoiceStatus.UNPAID, nullable=False)
@@ -404,3 +421,65 @@ class ServiceReminder(Base):
 
     vehicle = relationship("Vehicle", back_populates="reminders")
     sender = relationship("User")
+
+
+class CustomerActivity(Base):
+    """A note or a follow-up task on a customer (the CRM part of the customer timeline)."""
+
+    __tablename__ = "customer_activities"
+
+    id = Column(Integer, primary_key=True)
+    customer_id = Column(Integer, ForeignKey("customers.id", ondelete="CASCADE"), nullable=False)
+    kind = Column(String(10), nullable=False)  # "note" | "task"
+    text = Column(Text, nullable=False)
+    due_date = Column(Date)  # tasks only
+    done_at = Column(DateTime)  # tasks only
+    author_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+
+    customer = relationship("Customer", back_populates="activities")
+    author = relationship("User")
+
+
+class PurchaseOrderStatus(StrEnum):
+    ORDERED = "ordered"
+    RECEIVED = "received"
+    CANCELLED = "cancelled"
+
+
+class PurchaseOrder(Base):
+    """Parts ordered from a supplier. Receiving it adds the quantities to stock."""
+
+    __tablename__ = "purchase_orders"
+
+    id = Column(Integer, primary_key=True)
+    po_number = Column(String(30), unique=True, nullable=False)
+    supplier = Column(String(100), nullable=False)
+    status = Column(String(20), default=PurchaseOrderStatus.ORDERED, nullable=False)
+    notes = Column(Text)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    received_at = Column(DateTime)
+
+    lines = relationship(
+        "PurchaseOrderLine", back_populates="purchase_order", cascade="all, delete-orphan"
+    )
+
+    @property
+    def total(self) -> Decimal:
+        return sum((money(line.unit_cost) * line.quantity for line in self.lines), ZERO)
+
+
+class PurchaseOrderLine(Base):
+    __tablename__ = "purchase_order_lines"
+
+    id = Column(Integer, primary_key=True)
+    purchase_order_id = Column(
+        Integer, ForeignKey("purchase_orders.id", ondelete="CASCADE"), nullable=False
+    )
+    part_id = Column(Integer, ForeignKey("parts.id"), nullable=False)
+    quantity = Column(Integer, nullable=False)
+    unit_cost = Column(DECIMAL(10, 2))
+
+    purchase_order = relationship("PurchaseOrder", back_populates="lines")
+    part = relationship("Part")

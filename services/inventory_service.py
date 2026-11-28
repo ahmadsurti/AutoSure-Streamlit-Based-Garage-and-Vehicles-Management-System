@@ -1,13 +1,24 @@
-"""Parts inventory."""
+"""Parts inventory and purchase orders to suppliers."""
 
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import or_
+from sqlalchemy import or_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import config
-from database.models import ZERO, Part, money
-from services.numbering import next_sku
+from database.models import (
+    ZERO,
+    Part,
+    PurchaseOrder,
+    PurchaseOrderLine,
+    PurchaseOrderStatus,
+    money,
+    utcnow,
+)
+from services.numbering import fy_stem, next_document_number, next_sku
+
+GST_RATES = [Decimal(r) for r in ("0", "0.05", "0.12", "0.18", "0.28")]  # the GST slabs
 
 _EDITABLE = (
     "name",
@@ -18,6 +29,8 @@ _EDITABLE = (
     "reorder_level",
     "location",
     "supplier",
+    "hsn_code",
+    "gst_rate",
     "is_active",
 )
 
@@ -100,6 +113,8 @@ class InventoryService:
         reorder_level: int | None = None,
         location: str | None = None,
         supplier: str | None = None,
+        hsn_code: str | None = None,
+        gst_rate=None,
     ) -> tuple[Part | None, str]:
         """Create a part. Leave `sku` empty to generate one from the category."""
         if stock_quantity < 0:
@@ -118,6 +133,8 @@ class InventoryService:
                 ),
                 "location": location,
                 "supplier": supplier,
+                "hsn_code": hsn_code,
+                "gst_rate": config.app_config.TAX_RATE if gst_rate is None else gst_rate,
             }
         )
         if error:
@@ -172,6 +189,111 @@ class InventoryService:
         self.db.commit()
         return True, "Part deleted"
 
+    # ── Purchase orders ──────────────────────────────────────────────────────
+
+    def purchase_orders(self, status: str | None = None) -> list[PurchaseOrder]:
+        query = self.db.query(PurchaseOrder)
+        if status:
+            query = query.filter(PurchaseOrder.status == status)
+        return query.order_by(PurchaseOrder.created_at.desc()).all()
+
+    def reorder_suggestions(self) -> dict[str, list[tuple[Part, int]]]:
+        """Low-stock parts grouped by supplier, with a quantity that refills to 2x reorder level.
+
+        ponytail: "2x reorder level" is a rule of thumb; per-part order quantities can come later.
+        """
+        suggestions: dict[str, list[tuple[Part, int]]] = {}
+        for part in self.get_low_stock():
+            quantity = max(part.reorder_level * 2 - part.stock_quantity, 1)
+            suggestions.setdefault(part.supplier or "Unknown supplier", []).append((part, quantity))
+        return suggestions
+
+    def create_purchase_order(
+        self,
+        supplier: str,
+        lines: list[tuple[int, int]],
+        created_by: int | None,
+        notes: str | None = None,
+    ) -> tuple[PurchaseOrder | None, str]:
+        """lines = [(part_id, quantity), ...]. Unit costs are taken from each part's cost price."""
+        supplier = (supplier or "").strip()
+        lines = [(pid, qty) for pid, qty in lines if qty]
+        if not supplier:
+            return None, "Supplier is required"
+        if not lines or any(qty < 1 for _, qty in lines):
+            return None, "Add at least one part with a quantity of 1 or more"
+        parts = {
+            p.id: p for p in self.db.query(Part).filter(Part.id.in_([pid for pid, _ in lines]))
+        }
+        if len(parts) != len({pid for pid, _ in lines}):
+            return None, "One of the parts no longer exists"
+        for _ in range(3):
+            po = PurchaseOrder(
+                po_number=next_document_number(
+                    self.db, PurchaseOrder.po_number, fy_stem(config.app_config.PO_PREFIX)
+                ),
+                supplier=supplier,
+                created_by=created_by,
+                notes=(notes or "").strip() or None,
+                lines=[
+                    PurchaseOrderLine(part_id=pid, quantity=qty, unit_cost=parts[pid].cost_price)
+                    for pid, qty in lines
+                ],
+            )
+            self.db.add(po)
+            try:
+                self.db.commit()
+                return po, f"Purchase order {po.po_number} created"
+            except IntegrityError:  # number taken a moment ago; try the next one
+                self.db.rollback()
+        return None, "Could not allocate a PO number. Please try again."
+
+    def receive_purchase_order(self, po_id: int) -> tuple[PurchaseOrder | None, str]:
+        """The delivery arrived: add every line to stock and refresh the parts' cost prices."""
+        po = self.db.get(PurchaseOrder, po_id)
+        if not po:
+            return None, "Purchase order not found"
+        if po.status != PurchaseOrderStatus.ORDERED:
+            return None, f"This purchase order is already {po.status}"
+        for line in po.lines:
+            self.db.execute(
+                update(Part)
+                .where(Part.id == line.part_id)
+                .values(stock_quantity=Part.stock_quantity + line.quantity)
+            )
+            if line.unit_cost is not None:
+                line.part.cost_price = line.unit_cost
+        po.status, po.received_at = PurchaseOrderStatus.RECEIVED, utcnow()
+        self.db.commit()
+        return (
+            po,
+            f"{po.po_number} received: {sum(line.quantity for line in po.lines)} units added to stock",
+        )
+
+    def cancel_purchase_order(self, po_id: int) -> tuple[bool, str]:
+        po = self.db.get(PurchaseOrder, po_id)
+        if not po:
+            return False, "Purchase order not found"
+        if po.status != PurchaseOrderStatus.ORDERED:
+            return False, f"This purchase order is already {po.status}"
+        po.status = PurchaseOrderStatus.CANCELLED
+        self.db.commit()
+        return True, f"{po.po_number} cancelled"
+
+    @staticmethod
+    def purchase_order_text(po: PurchaseOrder) -> str:
+        """Plain text to send to the supplier (WhatsApp, email or print)."""
+        cfg = config.app_config
+        lines = [f"- {line.part.name} ({line.part.sku}) x {line.quantity}" for line in po.lines]
+        return "\n".join(
+            [
+                f"Purchase order {po.po_number} from {cfg.COMPANY_NAME} ({cfg.COMPANY_PHONE})",
+                f"To: {po.supplier}",
+                *lines,
+                "Please confirm the delivery date. Thank you!",
+            ]
+        )
+
 
 def _clean(data: dict) -> tuple[dict, str | None]:
     data = {k: (v.strip() or None) if isinstance(v, str) else v for k, v in data.items()}
@@ -189,4 +311,8 @@ def _clean(data: dict) -> tuple[dict, str | None]:
         return data, "Cost price cannot be negative"
     if data.get("reorder_level") is not None and data["reorder_level"] < 0:
         return data, "Reorder level cannot be negative"
+    if "gst_rate" in data:
+        data["gst_rate"] = Decimal(str(data["gst_rate"]))
+        if data["gst_rate"] not in GST_RATES:
+            return data, "GST rate must be one of 0%, 5%, 12%, 18% or 28%"
     return data, None

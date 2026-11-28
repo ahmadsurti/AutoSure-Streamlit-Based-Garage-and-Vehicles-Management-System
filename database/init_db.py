@@ -242,6 +242,66 @@ def seed_parts(db):
     print("Parts seeded.\n")
 
 
+def seed_phase2(db):
+    """GST codes, suppliers, a low-stock part, an estimate, notes and follow-ups. Idempotent."""
+    from datetime import date, timedelta
+
+    from database.models import CustomerActivity, OrderStatus, ServiceOrder
+    from services.customer_service import CustomerService
+    from services.service_order_service import ServiceOrderService
+
+    print("Seeding GST codes, suppliers and CRM demo data...")
+    catalogue = {  # sku: (HSN code, GST rate, supplier)
+        "OIL-001": ("2710", "0.18", "Castrol Distributors"),
+        "OIL-002": ("3820", "0.18", "Castrol Distributors"),
+        "FLT-001": ("8421", "0.18", "Bosch Auto Parts"),
+        "BRK-001": ("8708", "0.28", "Bosch Auto Parts"),
+        "ELC-001": ("8507", "0.28", "Exide Batteries"),
+        "IGN-001": ("8511", "0.18", "Bosch Auto Parts"),
+        "EXT-001": ("8512", "0.18", "Bosch Auto Parts"),
+    }
+    if not db.query(Part).filter(Part.sku == "OIL-002").first():  # low stock on purpose
+        db.add(
+            Part(sku="OIL-002", name="Coolant (1L)", category="Fluids", cost_price=Decimal("250"),
+                 selling_price=Decimal("400"), stock_quantity=3, reorder_level=10, location="Shelf A-2")
+        )  # fmt: skip
+        db.flush()
+    for part in db.query(Part).filter(Part.sku.in_(catalogue)):
+        hsn, rate, supplier = catalogue[part.sku]
+        if not part.hsn_code:
+            part.hsn_code, part.gst_rate = hsn, Decimal(rate)
+        part.supplier = part.supplier or supplier
+    fleet = db.query(Customer).filter(Customer.email == "orders@gujaratauto.com").first()
+    if fleet and not fleet.gstin:
+        fleet.gstin = "24AABCG1234A1Z5"
+    db.commit()
+
+    if not db.query(ServiceOrder).filter(ServiceOrder.status == OrderStatus.ESTIMATE).first():
+        scorpio = db.query(Vehicle).filter(Vehicle.license_plate == "GJ01JK7890").first()
+        diagnostic = db.query(ServiceType).filter(ServiceType.name == "Engine Diagnostic").first()
+        if scorpio and diagnostic:
+            orders = ServiceOrderService(db)
+            quote, _ = orders.create(
+                scorpio.customer_id, scorpio.id, [diagnostic.id],
+                complaint="Service overdue; brakes feel soft", estimate=True,
+            )  # fmt: skip
+            pads = db.query(Part).filter(Part.sku == "BRK-001").first()
+            if quote and pads:
+                orders.add_part(quote.id, pads.id, 1)
+
+    if not db.query(CustomerActivity).first():
+        crm = CustomerService(db)
+        by_email = {c.email: c for c in db.query(Customer)}
+        today = date.today()
+        if c := by_email.get("priya.desai@email.com"):
+            crm.add_note(c.id, "Prefers pickup and drop. Call after 6 pm.", None)
+        if c := by_email.get("orders@gujaratauto.com"):
+            crm.add_task(c.id, "Send the fleet AMC proposal", today + timedelta(days=1), None)
+        if c := by_email.get("rahul.shah@email.com"):
+            crm.add_task(c.id, "Call about the AC check-up", today - timedelta(days=1), None)
+    print("Phase 2 demo data seeded.\n")
+
+
 def seed_customers(db):
     print("Seeding customers...")
     customers = [
@@ -411,6 +471,7 @@ def main():
         seed_vehicles(db)
         seed_work_orders(db)
         seed_service_schedules(db)
+        seed_phase2(db)
         print("=" * 50)
         print("Done. Demo logins: admin@carservice.com / Admin@123")
         print("=" * 50)

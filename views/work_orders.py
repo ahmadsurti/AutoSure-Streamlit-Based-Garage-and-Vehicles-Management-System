@@ -1,4 +1,4 @@
-"""Work orders: create, move through the workflow, add parts, bill.
+"""Work orders and estimates: create, move through the workflow, add parts, bill, job board.
 
 Every action goes through ServiceOrderService / InvoiceService with the logged-in user,
 so the rules (allowed statuses, stock, technician restrictions) live in one place.
@@ -9,15 +9,22 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
-import config
 from database.connection import get_session
 from database.models import OrderStatus, ServiceType
 from services.audit_service import AuditService, describe_changes
 from services.customer_service import CustomerService
+from services.gst import compute_tax
 from services.inventory_service import InventoryService
 from services.invoice_service import InvoiceService
 from services.permissions import has_permission
-from services.service_order_service import EDITABLE_STATUSES, ServiceOrderService
+from services.reminder_service import ReminderService
+from services.service_order_service import (
+    ACTIVE_STATUSES,
+    ALLOWED_TRANSITIONS,
+    EDITABLE_STATUSES,
+    QUOTE_STATUSES,
+    ServiceOrderService,
+)
 from services.technician_service import TechnicianService
 from services.vehicle_service import VehicleService
 from utils.ui import (
@@ -41,7 +48,8 @@ def can_update(order) -> bool:
 
 def order_panel(db, order) -> None:
     orders = ServiceOrderService(db)
-    st.subheader(f"{order.order_number} · {status_label(order.status)}")
+    kind = "Estimate" if order.status in QUOTE_STATUSES else "Work order"
+    st.subheader(f"{kind} {order.order_number} · {status_label(order.status)}")
 
     left, right = st.columns(2)
     left.markdown(
@@ -81,6 +89,9 @@ def order_panel(db, order) -> None:
     cols[1].metric("Parts", money(order.parts_total))
     cols[2].metric("Total (before tax)", money(order.total_amount))
 
+    if order.status == OrderStatus.ESTIMATE:
+        estimate_actions(db, orders, order)
+
     with st.expander("🕓 History"):
         for entry in AuditService(db).history("service_orders", order.id):
             who = entry.user.full_name if entry.user else "system"
@@ -95,7 +106,9 @@ def order_panel(db, order) -> None:
         if is_technician:
             next_statuses = [s for s in next_statuses if s != OrderStatus.CANCELLED]
         with st.form(f"status_{order.id}"):
-            st.markdown("**Update work order**")
+            st.markdown(
+                "**Update work order**" if kind == "Work order" else "**Approve or decline**"
+            )
             new_status = st.selectbox(
                 "Move to", [order.status, *next_statuses], format_func=status_label,
                 help="Only the steps allowed from the current status are listed",
@@ -112,11 +125,30 @@ def order_panel(db, order) -> None:
     if can_bill and order.status == OrderStatus.COMPLETED:
         billing_section(db, order)
 
-    deletable = can_manage and order.status in (OrderStatus.PENDING, OrderStatus.CANCELLED)
-    if deletable and st.button("🗑️ Delete work order", key=f"delete_{order.id}"):
+    deletable = can_manage and order.status in (
+        OrderStatus.PENDING,
+        OrderStatus.CANCELLED,
+        *QUOTE_STATUSES,
+    )
+    if deletable and st.button(f"🗑️ Delete {kind.lower()}", key=f"delete_{order.id}"):
         ok, msg = orders.delete(order.id)
         if show_result(ok, msg):
             st.rerun()
+
+
+def estimate_actions(db, orders: ServiceOrderService, order) -> None:
+    """Share the estimate with the customer. Approving = moving it to 'pending' below."""
+    text = orders.estimate_text(order)
+    with st.expander("💬 Send estimate to the customer", expanded=True):
+        message = st.text_area("Message", value=text, height=200, key=f"est_{order.id}")
+        link = ReminderService(db).whatsapp_link(order.vehicle, message) if order.vehicle else None
+        if link:
+            st.link_button("Open WhatsApp", link)
+        else:
+            st.caption("No mobile number on file; copy the message instead.")
+        st.caption(
+            "When the customer says yes, move the estimate to **pending**: parts are taken from stock then."
+        )
 
 
 def parts_section(db, orders: ServiceOrderService, order) -> None:
@@ -129,7 +161,9 @@ def parts_section(db, orders: ServiceOrderService, order) -> None:
             if show_result(ok, msg):
                 st.rerun()
 
-    parts = [p for p in InventoryService(db).get_all(limit=1000) if p.stock_quantity > 0]
+    parts = InventoryService(db).get_all(limit=1000)
+    if order.status != OrderStatus.ESTIMATE:  # estimates may quote parts that are out of stock
+        parts = [p for p in parts if p.stock_quantity > 0]
     if not parts:
         st.caption("No parts in stock.")
         return
@@ -147,20 +181,53 @@ def parts_section(db, orders: ServiceOrderService, order) -> None:
 
 
 def billing_section(db, order) -> None:
-    with st.form(f"invoice_{order.id}"):
-        st.markdown("**Create invoice**")
-        c1, c2 = st.columns(2)
-        tax_pct = c1.number_input(
-            f"{config.app_config.TAX_NAME} %", min_value=0.0, max_value=100.0,
-            value=float(config.app_config.TAX_RATE * 100),
-        )  # fmt: skip
-        discount = c2.number_input("Discount (₹)", min_value=0.0, value=0.0)
-        if st.form_submit_button("Create invoice", type="primary"):
-            invoice, msg = InvoiceService(db).create_from_order(
-                order.id, tax_rate=round(tax_pct, 2) / 100, discount=discount
-            )
-            if show_result(invoice, msg):
-                st.rerun()
+    st.markdown("**Create GST invoice**")
+    discount = st.number_input("Discount (₹)", min_value=0.0, value=0.0, key=f"disc_{order.id}")
+    gstin = order.customer.gstin if order.customer else None
+    if discount <= float(order.total_amount or 0):
+        tax = compute_tax(order, gstin, discount)
+        split = (
+            f"IGST {money(tax.igst)} (out of state)"
+            if tax.interstate
+            else f"CGST {money(tax.cgst)} + SGST {money(tax.sgst)}"
+        )
+        st.markdown(
+            f"Taxable {money(tax.taxable)} · {split} · **Total {money(tax.total)}**"
+            + (f"  \nBill to GSTIN {gstin}" if gstin else "")
+        )
+    if st.button("Create invoice", type="primary", key=f"invoice_{order.id}"):
+        invoice, msg = InvoiceService(db).create_from_order(order.id, discount=discount)
+        if show_result(invoice, msg):
+            st.rerun()
+
+
+def job_board(db, orders: ServiceOrderService) -> None:
+    """Kanban view of open jobs, with a one-click move to the usual next step."""
+    rows = orders.get_all(limit=500)
+    if is_technician:
+        rows = [o for o in rows if o.technician_id == user.get("technician_id")]
+    columns = [*ACTIVE_STATUSES, OrderStatus.COMPLETED]
+    next_step = {
+        OrderStatus.PENDING: OrderStatus.IN_PROGRESS,
+        OrderStatus.IN_PROGRESS: OrderStatus.COMPLETED,
+        OrderStatus.WAITING_PARTS: OrderStatus.IN_PROGRESS,
+    }
+    for col, status in zip(st.columns(len(columns)), columns, strict=True):
+        jobs = [o for o in rows if o.status == status]
+        col.markdown(f"**{status_label(status)}** ({len(jobs)})")
+        for order in jobs:
+            with col.container(border=True):
+                st.markdown(
+                    f"**{order.order_number[-4:]}** · {order.vehicle.display_name if order.vehicle else '-'}  \n"
+                    f"{order.customer.name if order.customer else '-'}  \n"
+                    f"👷 {order.technician.name if order.technician else 'Unassigned'}"
+                )
+                target = next_step.get(status)
+                movable = target and target in ALLOWED_TRANSITIONS[status] and can_update(order)
+                if movable and st.button(f"→ {target.replace('_', ' ')}", key=f"board_{order.id}"):
+                    updated, msg = orders.update_status(order.id, target, actor=user)
+                    if show_result(updated, msg):
+                        st.rerun()
 
 
 def new_order_form(db) -> None:
@@ -210,7 +277,11 @@ def new_order_form(db) -> None:
             "Customer complaint", placeholder="Brakes squeal when stopping…"
         )
         notes = st.text_area("Internal notes")
-        if st.form_submit_button("Create work order", type="primary"):
+        as_estimate = st.toggle(
+            "Save as an estimate (quote) first",
+            help="Nothing is taken from stock until the customer approves",
+        )
+        if st.form_submit_button("Create", type="primary"):
             order, msg = ServiceOrderService(db).create(
                 customer_id=customer.id,
                 vehicle_id=vehicle.id,
@@ -220,6 +291,7 @@ def new_order_form(db) -> None:
                 estimated_completion=due,
                 notes=notes,
                 odometer_km=int(odometer) if odometer is not None else None,
+                estimate=as_estimate,
             )
             show_result(order, msg)
 
@@ -228,9 +300,8 @@ st.title("🔧 Work Orders")
 try:
     with get_session() as db:
         orders = ServiceOrderService(db)
-        tabs = st.tabs(
-            ["📋 Work orders", "➕ New work order"] if can_manage else ["📋 Work orders"]
-        )
+        names = ["📋 Work orders", "🗂️ Job board"] + (["➕ New work order"] if can_manage else [])
+        tabs = st.tabs(names)
 
         with tabs[0]:
             c1, c2, c3 = st.columns([2, 1, 1])
@@ -280,8 +351,10 @@ try:
                     st.divider()
                     order_panel(db, rows[picked.selection.rows[0]])
 
+        with tabs[1]:
+            job_board(db, orders)
         if can_manage:
-            with tabs[1]:
+            with tabs[2]:
                 new_order_form(db)
 except Exception as exc:
     show_unexpected_error(exc)

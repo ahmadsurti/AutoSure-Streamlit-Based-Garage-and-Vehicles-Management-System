@@ -17,7 +17,8 @@ from database.models import (
     money,
     utcnow,
 )
-from services.numbering import next_document_number
+from services.gst import compute_tax
+from services.numbering import fy_stem, next_document_number
 
 PAYMENT_METHODS = ["cash", "upi", "card", "bank_transfer", "cheque"]
 OPEN_STATUSES = (InvoiceStatus.UNPAID, InvoiceStatus.PARTIAL)
@@ -75,11 +76,13 @@ class InvoiceService:
     def create_from_order(
         self,
         order_id: int,
-        tax_rate: Decimal | float | None = None,
         discount: Decimal | float = 0,
         due_days: int | None = None,
     ) -> tuple[Invoice | None, str]:
-        """Bill a completed work order. Moves the order to 'invoiced'."""
+        """Bill a completed work order as a GST tax invoice. Moves the order to 'invoiced'.
+
+        Each line is taxed at its own GST rate; the discount lowers the taxable value.
+        """
         order = self.db.get(ServiceOrder, order_id)
         if not order:
             return None, "Work order not found"
@@ -88,30 +91,32 @@ class InvoiceService:
         if order.invoice and order.invoice.status != InvoiceStatus.CANCELLED:
             return None, "This order already has an invoice"
 
-        rate = Decimal(str(config.app_config.TAX_RATE if tax_rate is None else tax_rate))
-        if not ZERO <= rate <= 1:
-            return None, "Tax rate must be between 0% and 100%"
-        subtotal = money(order.calculate_totals())
-        tax_amount = money(subtotal * rate)
+        order.calculate_totals()
         discount_amount = money(discount)
         if discount_amount < ZERO:
             return None, "Discount cannot be negative"
-        if discount_amount > subtotal + tax_amount:
-            return None, "Discount cannot be larger than the invoice total"
+        if discount_amount > money(order.total_amount):
+            return None, "Discount cannot be larger than the subtotal"
+        gstin = order.customer.gstin if order.customer else None
+        tax = compute_tax(order, gstin, discount_amount)
         days = config.app_config.PAYMENT_TERMS_DAYS if due_days is None else due_days
 
         for _ in range(_NUMBER_RETRIES):
             invoice = Invoice(
                 invoice_number=next_document_number(
-                    self.db, Invoice.invoice_number, config.app_config.INVOICE_PREFIX
+                    self.db, Invoice.invoice_number, fy_stem(config.app_config.INVOICE_PREFIX)
                 ),
                 service_order=order,
                 customer_id=order.customer_id,
-                subtotal=subtotal,
-                tax_rate=rate,
-                tax_amount=tax_amount,
-                discount_amount=discount_amount,
-                total_amount=subtotal + tax_amount - discount_amount,
+                subtotal=tax.subtotal,
+                discount_amount=tax.discount,
+                cgst_amount=tax.cgst,
+                sgst_amount=tax.sgst,
+                igst_amount=tax.igst,
+                tax_amount=tax.total_tax,
+                place_of_supply=tax.place_of_supply,
+                customer_gstin=gstin,
+                total_amount=tax.total,
                 status=InvoiceStatus.UNPAID,
                 due_date=date.today() + timedelta(days=days),
             )

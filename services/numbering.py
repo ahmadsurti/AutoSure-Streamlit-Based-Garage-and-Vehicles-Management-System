@@ -1,4 +1,4 @@
-"""Human-readable document numbers: WO-20261128-0001, INV-20261128-0001, BRK-004."""
+"""Human-readable document numbers: WO-20261128-0001, INV/26-27/0001, PO/26-27/0001, BRK-004."""
 
 import re
 from datetime import date
@@ -8,17 +8,26 @@ from sqlalchemy.orm import InstrumentedAttribute, Session
 
 import config
 from database.models import Part
+from services.gst import financial_year
 
 
-def next_document_number(db: Session, column: InstrumentedAttribute, prefix: str) -> str:
-    """Next number in today's sequence, e.g. WO-20261128-0007.
+def daily_stem(prefix: str) -> str:
+    return f"{prefix}-{date.today():%Y%m%d}-"
+
+
+def fy_stem(prefix: str) -> str:
+    """GST invoices need one consecutive series per financial year, max 16 characters."""
+    return f"{prefix}/{financial_year()}/"
+
+
+def next_document_number(db: Session, column: InstrumentedAttribute, stem: str) -> str:
+    """Next number in the series that starts with `stem`, e.g. WO-20261128-0007.
 
     The column has a UNIQUE constraint, so two simultaneous requests can never both
-    save the same number; callers retry on IntegrityError (see save_with_number).
+    save the same number; callers retry on IntegrityError.
     """
-    stem = f"{prefix}-{date.today():%Y%m%d}-"
     last = db.scalar(select(func.max(column)).where(column.like(f"{stem}%")))
-    sequence = int(last.rsplit("-", 1)[1]) + 1 if last else 1
+    sequence = int(last[len(stem) :]) + 1 if last else 1
     return f"{stem}{sequence:04d}"
 
 

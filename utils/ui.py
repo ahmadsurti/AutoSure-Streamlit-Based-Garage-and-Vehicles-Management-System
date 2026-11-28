@@ -24,6 +24,8 @@ CUSTOMER_TYPE_HELP = (
 )
 
 STATUS_ICONS = {
+    OrderStatus.ESTIMATE: "📝",
+    OrderStatus.DECLINED: "👎",
     OrderStatus.PENDING: "⏳",
     OrderStatus.IN_PROGRESS: "🔧",
     OrderStatus.WAITING_PARTS: "📦",
@@ -108,6 +110,11 @@ def require_page(page: str) -> dict:
 
 def money(value) -> str:
     return f"{config.app_config.CURRENCY_SYMBOL}{float(value or 0):,.2f}"
+
+
+def plural(count: int, word: str) -> str:
+    """plural(1, "part") -> "1 part"; plural(3, "part") -> "3 parts"."""
+    return f"{count} {word}{'' if count == 1 else 's'}"
 
 
 def status_label(status: str) -> str:

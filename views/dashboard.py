@@ -1,12 +1,13 @@
 """Dashboard: today's numbers, alerts and shortcuts. Financial sections only for finance roles."""
 
-from datetime import datetime
+from datetime import date, datetime
 
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
 from database.connection import get_session
+from database.models import OrderStatus
 from services.customer_service import CustomerService
 from services.inventory_service import InventoryService
 from services.invoice_service import InvoiceService
@@ -17,6 +18,7 @@ from services.vehicle_service import VehicleService
 from utils.ui import (
     PAGES,
     money,
+    plural,
     require_page,
     show_unexpected_error,
     status_label,
@@ -26,6 +28,7 @@ user = require_page("dashboard")
 role = user["role"]
 sees_money = has_permission(role, "reports") or has_permission(role, "invoices")
 sees_reminders = has_permission(role, "reminders")
+sees_customers = has_permission(role, "customers") or has_permission(role, "view_customers")
 
 CHART_COLORS = ["#d97757", "#7c9a6d", "#7a8fa3", "#c85a54", "#6b6757", "#b8a88a"]
 CHART_LAYOUT = dict(
@@ -51,6 +54,8 @@ try:
         low_stock = inventory.get_low_stock()
 
         reminders_due = ReminderService(db).due() if sees_reminders else []
+        tasks_due = CustomerService(db).open_tasks(until=date.today()) if sees_customers else []
+        estimates = orders.get_count(OrderStatus.ESTIMATE) if has_permission(role, "orders") else 0
 
         st.markdown("### Overview")
         cols = st.columns(6)
@@ -106,7 +111,7 @@ try:
         st.divider()
         st.markdown("#### Alerts")
         if low_stock:
-            st.warning(f"📦 **{len(low_stock)} parts** are at or below their reorder level")
+            st.warning(f"📦 **{plural(len(low_stock), 'part')}** at or below their reorder level")
             for part in low_stock[:5]:
                 st.markdown(
                     f"- **{part.name}**: {part.stock_quantity} left (reorder at {part.reorder_level})"
@@ -114,16 +119,25 @@ try:
         else:
             st.success("✅ All stock levels are healthy")
 
+        if tasks_due:
+            st.warning(
+                f"📌 **{plural(len(tasks_due), 'customer follow-up')}** due today or overdue (Customers → Follow-ups)"
+            )
+            for task in tasks_due[:5]:
+                st.markdown(f"- {task.text} · {task.customer.name} · due {task.due_date:%d %b}")
+        if estimates:
+            st.info(f"📝 **{plural(estimates, 'estimate')}** waiting for the customer's answer")
+
         if reminders_due:
             overdue_services = sum(i.overdue for i in reminders_due)
             st.info(
-                f"🔔 **{len(reminders_due)} vehicles** are due for service"
+                f"🔔 **{plural(len(reminders_due), 'vehicle')}** due for service"
                 + (f" ({overdue_services} overdue)" if overdue_services else "")
                 + ". Send reminders from the Reminders page."
             )
 
         if sees_money and (overdue := invoices.get_overdue()):
-            st.error(f"💰 **{len(overdue)} invoices** are overdue")
+            st.error(f"💰 **{plural(len(overdue), 'invoice')}** overdue")
             for inv in overdue[:5]:
                 st.markdown(
                     f"- **{inv.invoice_number}**: {money(inv.balance_due)} due since {inv.due_date}"
