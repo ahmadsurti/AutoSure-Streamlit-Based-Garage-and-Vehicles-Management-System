@@ -1,238 +1,172 @@
 # AutoSure
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.28%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
+[![Streamlit](https://img.shields.io/badge/Streamlit-1.40%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.0-red)](https://www.sqlalchemy.org/)
+[![Tests](https://img.shields.io/badge/tests-93%20passing-success)](tests/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-Auto service management system for workshops — customers, vehicles, work orders, inventory, invoicing, and reports. Built with **Streamlit** and **PostgreSQL**, tuned for Indian garages (GST, ₹ pricing, Gujarat license plates).
+Workshop management for Indian garages: customers, vehicles, work orders, parts inventory,
+GST invoicing with PDF export, payments and reports. Built with **Streamlit** and
+**SQLAlchemy**, and runs on **SQLite** (zero setup) or **PostgreSQL**.
 
 ---
 
 ## Features
 
-| Module | What it does |
-|--------|----------------|
-| **Dashboard** | KPIs, charts, role-based quick actions |
-| **Customers** | CRUD, search, customer types (regular / VIP / wholesale) |
-| **Vehicles** | Linked to customers, VIN & Gujarat plate validation |
-| **Service Orders** | Work orders, parts, labor, technician assignment |
-| **Inventory** | Parts stock, low-stock alerts, SKU auto-generation |
-| **Invoices** | Billing, payments, PDF export |
-| **Reports** | Revenue, orders, inventory analytics (Plotly) |
+| Area | What it does |
+|---|---|
+| **Work orders** | Book a vehicle in with services from the catalogue, assign a technician, and move it through a fixed workflow (pending → in progress → completed → invoiced). Parts taken from stock are tracked on each order. |
+| **Invoices** | One click from a completed order, with GST and discount. Record cash, UPI, card or cheque payments (partial payments supported) and download a printable PDF. |
+| **Inventory** | Parts with auto-generated SKUs (`BRK-004`), stock adjustments with reasons, low-stock alerts, and stock value at cost and retail. |
+| **Customers & vehicles** | Standard, Premium and Business customers. Indian registration numbers (`GJ-01-AB-1234`) and VINs are validated, and each vehicle keeps its service history. |
+| **Reports** | Revenue, daily collections, work-order mix, customers and stock for 7, 30 or 90 days or 12 months, plus a PDF summary. |
+| **Roles** | Admin, Manager, Technician and Cashier each see only their own pages. Technicians can only update orders assigned to them. |
 
-**Roles:** Admin · Manager · Technician · Cashier — each sees only what they need.
+### Work order workflow
 
----
+| From | Can move to |
+|---|---|
+| pending | in progress, waiting for parts, cancelled |
+| in progress | waiting for parts, completed, cancelled |
+| waiting for parts | in progress, cancelled |
+| completed | invoiced (by creating an invoice), in progress (reopen) |
+| invoiced | completed (only by cancelling the invoice) |
+| cancelled | pending (reopen) |
 
-## Prerequisites
+The rules live in `ALLOWED_TRANSITIONS` in `services/service_order_service.py`.
 
-Install these before you start:
-
-1. **Python 3.10+** — [python.org/downloads](https://www.python.org/downloads/)
-2. **PostgreSQL 14+** — [postgresql.org/download](https://www.postgresql.org/download/)
-3. **Git** — [git-scm.com/downloads](https://git-scm.com/downloads)
-
-Check versions:
-
-```bash
-python --version
-psql --version
-git --version
-```
+Parts can only be added or removed while an order is open, so a billed order can't change afterwards.
 
 ---
 
-## Setup from scratch
+## Quick start
 
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/ahmadsurti/AutoSure-Streamlit-Based-Garage-and-Vehicles-Management-System.git
-cd AutoSure
-```
-
-### 2. Create a virtual environment
-
-**Windows (PowerShell):**
-
-```powershell
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-```
-
-**macOS / Linux:**
+Requires Python 3.11 or newer. No database server is needed: data goes into a local `autosure.db` file.
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate
+git clone https://github.com/ahmadsurti/AutoSure-Streamlit-Based-Garage-and-Vehicles-Management-System.git autosure
+cd autosure
+
+python -m venv .venv
+# Windows: .venv\Scripts\activate      macOS/Linux: source .venv/bin/activate
+
+pip install -r requirements-dev.txt
+python -m database.init_db    # create tables + demo data (safe to re-run)
+streamlit run app.py          # http://localhost:8501
 ```
 
-### 3. Install dependencies
+### Demo logins
 
-```bash
-pip install -r requirements.txt
-```
+| Role | Email | Password | Sees |
+|---|---|---|---|
+| Admin | admin@carservice.com | Admin@123 | Everything |
+| Manager | manager@carservice.com | Manager@123 | Everything except user admin |
+| Cashier | cashier@carservice.com | Cashier@123 | Invoices, customer lookup, work orders (read-only) |
+| Technician | tech1@carservice.com … tech5 | Tech@123 | Their own work orders, stock (read-only) |
 
-### 4. Create the PostgreSQL database
+### Using PostgreSQL
 
-Open **psql** or **pgAdmin** and run:
-
-```sql
-CREATE DATABASE car_service_db;
-```
-
-Or from the terminal (replace `postgres` with your superuser if different):
-
-```bash
-psql -U postgres -c "CREATE DATABASE car_service_db;"
-```
-
-### 5. Configure environment variables
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env` and set your real database password and business details:
+Create a database, then point the app at it in `.env` (copy `.env.example`):
 
 ```env
-DB_HOST=localhost
-DB_PORT=5432
-DB_NAME=car_service_db
-DB_USER=postgres
-DB_PASSWORD=your_actual_password
+DATABASE_URL=postgresql://postgres:your_password@localhost:5432/autosure
 ```
 
-> **Never commit `.env`** — it is listed in `.gitignore`.
-
-### 6. Initialize the database
-
-Creates tables and loads demo users, customers, vehicles, services, and parts:
-
-```bash
-python database/init_db.py
-```
-
-Verify the connection:
-
-```bash
-python database/connection.py
-```
-
-Expected output: `Database connection successful!`
-
-### 7. Run the app
-
-```bash
-streamlit run app.py
-```
-
-Open **http://localhost:8501** in your browser.
-
----
-
-## Demo login credentials
-
-| Role | Email | Password |
-|------|-------|----------|
-| Admin | admin@carservice.com | Admin@123 |
-| Manager | manager@carservice.com | Manager@123 |
-| Cashier | cashier@carservice.com | Cashier@123 |
-| Technician | tech1@carservice.com … tech5@carservice.com | Tech@123 |
-
----
-
-## How to use
-
-1. **Sign in** with any demo account above.
-2. Use the **sidebar** to switch pages (Dashboard, Customers, Vehicles, etc.).
-3. Typical workflow:
-   - Add or search a **Customer**
-   - Register their **Vehicle**
-   - Open a **Service Order** → assign technician → add services/parts → mark completed
-   - Create an **Invoice** from the completed order → record payments
-   - Check **Inventory** for low stock; **Reports** for charts and PDF export
-
-Technicians see a limited view (their orders + read-only inventory). Cashiers focus on invoices and customer lookup.
+Then run `python -m database.init_db` again.
 
 ---
 
 ## Project structure
 
 ```
-AutoSure/
-├── app.py                 # Entry point, login, home stats
-├── config.py              # Settings from .env
-├── requirements.txt
-├── .env.example
-├── database/
-│   ├── connection.py      # SQLAlchemy engine & sessions
-│   ├── models.py          # ORM models
-│   └── init_db.py         # Schema + seed data
-├── pages/                 # Streamlit multipage UI
-│   ├── 1_Dashboard.py
-│   ├── 2_Customers.py
-│   ├── 3_Vehicles.py
-│   ├── 4_Service_Orders.py
-│   ├── 5_Inventory.py
-│   ├── 7_Invoices.py
-│   └── 8_Reports.py
-├── services/              # Business logic layer
-├── utils/                 # Auth, validators, terminology
-├── static/styles.css
-└── sql/schema.sql         # Reference SQL schema
+app.py                 Entry point and router: login, then a sidebar with only the role's pages
+config.py              Settings from environment variables / .env
+database/
+  connection.py        Engine + get_session() (SQLite or PostgreSQL)
+  models.py            ORM models and allowed values (Role, OrderStatus, …), the schema's source of truth
+  init_db.py           Creates tables and loads demo data
+services/              Business rules: no Streamlit here, fully unit-tested
+  service_order_service.py   Work orders, status workflow, parts and stock
+  invoice_service.py         Invoices, GST, discounts, payments, cancellation
+  customer_service.py, vehicle_service.py, inventory_service.py, technician_service.py
+  permissions.py       Who may do what (the only place roles are defined)
+  numbering.py         WO-20261128-0001 / INV-… / SKU generation
+  auth_service.py      Login and bcrypt password hashing
+  invoice_pdf.py       Printable invoice PDF
+views/                 Streamlit screens: layout and forms only, they call services
+utils/
+  ui.py                Page guard (login, session timeout, permissions), formatting
+  validators.py        Email, phone, VIN, Indian number plates, year
+tests/                 pytest suite: services against in-memory SQLite, plus every screen per role
+docs/                  Architecture guide, original business-analysis documents, RTO codes
 ```
 
----
-
-## Configuration reference
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `DB_*` | — | PostgreSQL connection |
-| `TAX_RATE` | `0.18` | GST rate (18%) |
-| `CURRENCY_SYMBOL` | `₹` | Display symbol |
-| `DEFAULT_LABOR_RATE` | `500.00` | Default hourly labor (₹) |
-| `COMPANY_*` | — | Name, address, phone on invoices |
-
-See `.env.example` for the full list.
+See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for how a request flows, the layering rules,
+and how to add a feature.
 
 ---
 
-## Troubleshooting
+## Configuration
 
-| Problem | Fix |
-|---------|-----|
-| `Database connection failed` | PostgreSQL running? `.env` credentials correct? DB created? |
-| `ModuleNotFoundError` | Activate venv, run `pip install -r requirements.txt` |
-| Login fails after init | Re-run `python database/init_db.py` |
-| Port 8501 in use | `streamlit run app.py --server.port 8502` |
+All settings are optional; see [`.env.example`](.env.example).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | `sqlite:///autosure.db` | Any SQLAlchemy URL |
+| `COMPANY_NAME` / `_ADDRESS` / `_PHONE` / `_EMAIL` | Easy Ride Auto Service … | Printed on invoices |
+| `TAX_RATE` / `TAX_NAME` | `0.18` / `GST` | Default tax on invoices |
+| `INVOICE_PREFIX` / `ORDER_PREFIX` | `INV` / `WO` | Document number prefixes |
+| `PAYMENT_TERMS_DAYS` | `30` | Invoice due date |
+| `SESSION_TIMEOUT_MINUTES` | `60` | Idle time before logging out |
+| `LOW_STOCK_THRESHOLD` | `10` | Default reorder level for new parts |
+
+---
+
+## Development
+
+```bash
+python -m pytest            # 93 tests, about a minute, no database server needed
+ruff check . && ruff format .
+```
+
+Services are tested against a fresh in-memory SQLite database per test. `tests/test_pages.py` also
+renders every screen as every role with Streamlit's headless `AppTest`, which catches broken
+pages without opening a browser.
+
+> **Upgrading an existing database:** this version adds unique constraints (licence plates) and
+> widens a few columns. `init_db` only creates missing tables. For an old demo database, delete it
+> (or drop the PostgreSQL tables) and run `python -m database.init_db` again.
 
 ---
 
 ## What I learned from building this
 
-Building AutoSure taught me how a real business app is layered — not everything belongs in the UI.
+Building AutoSure taught me how a real business app is layered: not everything belongs in the UI.
 
-- **Streamlit multipage apps** — `pages/` routing, session state for login, and keeping `app.py` as a thin shell instead of one giant script.
-- **SQLAlchemy ORM** — models, relationships, and why `Decimal` matters for money (float rounding bites you on invoices).
-- **Service layer pattern** — pages call `CustomerService`, `InvoiceService`, etc., so database logic stays out of Streamlit widgets.
-- **Role-based access control** — decorators like `@require_permission('invoices')` and checking roles before showing delete buttons.
-- **Password security** — bcrypt hashing via Passlib; never storing plain text passwords.
-- **PostgreSQL in practice** — connection pooling, migrations via `create_all`, and seed scripts for repeatable demos.
-- **Input validation** — regex for email, VIN, and Gujarat license plates (`GJ-XX-####-YY`) at the boundary where users type data.
-- **Indian business context** — GST on invoices, ₹ formatting, and locale-specific sample data (Ahmedabad customers, GJ plates).
-- **Reporting & PDFs** — Plotly charts in Streamlit and ReportLab for downloadable invoice/report PDFs.
-- **Environment-based config** — `python-dotenv` so secrets and shop settings live in `.env`, not in code.
+- **Service layer pattern.** Screens call `ServiceOrderService`, `InvoiceService` and so on, so the
+  business rules live in one place and can be tested without clicking through the UI.
+- **Workflows are rules, not dropdowns.** An order's status moves only along allowed transitions,
+  and "invoiced" is reached only by creating an invoice. Putting that in code stopped whole
+  categories of bad data.
+- **SQLAlchemy ORM.** Models, relationships, and why `Decimal` matters for money (float rounding
+  bites you on invoices).
+- **Role-based access control.** One permission table drives both the sidebar and the
+  service-level checks, such as technicians only updating their own orders.
+- **Password security.** bcrypt hashing, and one generic login error so the app doesn't reveal
+  which emails exist.
+- **Concurrency basics.** Locking a part row while taking stock, and unique constraints plus a
+  retry for invoice numbers.
+- **Indian business context.** GST on invoices, ₹ formatting, real registration-number formats
+  (GJ-01-AB-1234) and Gujarat RTO codes.
+- **Reporting & PDFs.** Plotly charts in Streamlit and ReportLab for invoices and reports.
 
-The biggest takeaway: **read the full flow before cutting code**. Fixing permissions in one page while leaving the shared helper broken would have been worse than a larger but correct change in `access_control.py`.
+The biggest takeaway: **read the full flow before cutting code**. Fixing permissions in one page
+while leaving the shared rules broken would have been worse than one correct change in the
+service layer.
 
 ---
 
 ## License
 
-This project is licensed under the **Apache License 2.0**. See [LICENSE](LICENSE) for the full text. Attribution details are in [NOTICE](NOTICE).
-
-Licensed under the [Apache License, Version 2.0](LICENSE).
+Licensed under the [Apache License 2.0](LICENSE). Attribution details are in [NOTICE](NOTICE).
