@@ -3,7 +3,7 @@
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.0-red)](https://www.sqlalchemy.org/)
-[![Tests](https://img.shields.io/badge/tests-93%20passing-success)](tests/)
+[![Tests](https://img.shields.io/badge/tests-123%20passing-success)](tests/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 Workshop management for Indian garages: customers, vehicles, work orders, parts inventory,
@@ -21,7 +21,8 @@ GST invoicing with PDF export, payments and reports. Built with **Streamlit** an
 | **Inventory** | Parts with auto-generated SKUs (`BRK-004`), stock adjustments with reasons, low-stock alerts, and stock value at cost and retail. |
 | **Customers & vehicles** | Standard, Premium and Business customers. Indian registration numbers (`GJ-01-AB-1234`) and VINs are validated, and each vehicle keeps its service history. |
 | **Reports** | Revenue, daily collections, work-order mix, customers and stock for 7, 30 or 90 days or 12 months, plus a PDF summary. |
-| **Roles** | Admin, Manager, Technician and Cashier each see only their own pages. Technicians can only update orders assigned to them. |
+| **Roles & users** | Admin, Manager, Technician and Cashier each see only their own pages. Technicians can only update orders assigned to them. Admins create logins, change roles, deactivate accounts (effective immediately) and reset passwords. Everyone can change their own password. |
+| **Audit log** | Every change to customers, vehicles, orders, stock, invoices, payments and users is recorded automatically: who, when, and field-by-field before → after. Logins and failed logins too. Each work order shows its own history. |
 
 ### Work order workflow
 
@@ -52,7 +53,7 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate      macOS/Linux: source .venv/bin/activate
 
 pip install -r requirements-dev.txt
-python -m database.init_db    # create tables + demo data (safe to re-run)
+python -m database.init_db    # run migrations + load demo data (safe to re-run)
 streamlit run app.py          # http://localhost:8501
 ```
 
@@ -60,7 +61,7 @@ streamlit run app.py          # http://localhost:8501
 
 | Role | Email | Password | Sees |
 |---|---|---|---|
-| Admin | admin@carservice.com | Admin@123 | Everything |
+| Admin | admin@carservice.com | Admin@123 | Everything, including users and the audit log |
 | Manager | manager@carservice.com | Manager@123 | Everything except user admin |
 | Cashier | cashier@carservice.com | Cashier@123 | Invoices, customer lookup, work orders (read-only) |
 | Technician | tech1@carservice.com … tech5 | Tech@123 | Their own work orders, stock (read-only) |
@@ -85,14 +86,18 @@ config.py              Settings from environment variables / .env
 database/
   connection.py        Engine + get_session() (SQLite or PostgreSQL)
   models.py            ORM models and allowed values (Role, OrderStatus, …), the schema's source of truth
-  init_db.py           Creates tables and loads demo data
+  audit.py             Automatic audit trail: one hook records every create/update/delete
+  init_db.py           Runs migrations, then loads demo data
+migrations/            Alembic schema versions (0001 baseline, 0002 audit log, …)
 services/              Business rules: no Streamlit here, fully unit-tested
   service_order_service.py   Work orders, status workflow, parts and stock
   invoice_service.py         Invoices, GST, discounts, payments, cancellation
   customer_service.py, vehicle_service.py, inventory_service.py, technician_service.py
   permissions.py       Who may do what (the only place roles are defined)
   numbering.py         WO-20261128-0001 / INV-… / SKU generation
-  auth_service.py      Login and bcrypt password hashing
+  auth_service.py      Login, bcrypt password hashing, password policy
+  user_service.py      Staff accounts, with guard rails (always one active admin)
+  audit_service.py     Searching the audit trail
   invoice_pdf.py       Printable invoice PDF
 views/                 Streamlit screens: layout and forms only, they call services
 utils/
@@ -103,7 +108,7 @@ docs/                  Architecture guide, original business-analysis documents,
 ```
 
 See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for how a request flows, the layering rules,
-and how to add a feature.
+and how to add a feature. What's coming next is in **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 
 ---
 
@@ -126,7 +131,7 @@ All settings are optional; see [`.env.example`](.env.example).
 ## Development
 
 ```bash
-python -m pytest            # 93 tests, about a minute, no database server needed
+python -m pytest            # 123 tests, about half a minute, no database server needed
 ruff check . && ruff format .
 ```
 
@@ -134,9 +139,21 @@ Services are tested against a fresh in-memory SQLite database per test. `tests/t
 renders every screen as every role with Streamlit's headless `AppTest`, which catches broken
 pages without opening a browser.
 
-> **Upgrading an existing database:** this version adds unique constraints (licence plates) and
-> widens a few columns. `init_db` only creates missing tables. For an old demo database, delete it
-> (or drop the PostgreSQL tables) and run `python -m database.init_db` again.
+### Changing the database schema
+
+Schema changes are versioned with [Alembic](https://alembic.sqlalchemy.org/) in `migrations/`:
+
+```bash
+# 1. edit database/models.py, then:
+alembic revision --autogenerate -m "add next_service_date to vehicles"
+# 2. read the generated file in migrations/versions/, then apply it:
+alembic upgrade head          # or: python -m database.init_db
+```
+
+`tests/test_migrations.py` fails if the models and the migrations ever disagree, so a forgotten
+migration is caught in the test run. Databases created before migrations existed are adopted
+automatically by `init_db`, which stamps them at the baseline and upgrades with the data kept.
+For a real workshop, use `python -m database.init_db --no-demo` to migrate without demo data.
 
 ---
 

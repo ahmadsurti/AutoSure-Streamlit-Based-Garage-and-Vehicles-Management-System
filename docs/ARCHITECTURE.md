@@ -38,17 +38,40 @@ services translate almost one-to-one into API endpoints or Apex classes.
 
 1. `app.py` sees a logged-in user and registers only their pages with `st.navigation`.
 2. `views/work_orders.py` calls `require_page("service_orders")`, which checks login, the idle
-   timeout and the role.
+   timeout and the role. It also re-reads the account (so a deactivation takes effect at once)
+   and calls `set_actor(user_id)` so the change below is audited under this user.
 3. The user picks a row; the form offers only `orders.allowed_next_statuses(order)`.
 4. On submit, `ServiceOrderService.update_status(order_id, "completed", diagnosis, actor=user)`:
    - checks the actor may change this order (`_check_can_update`)
    - checks `ALLOWED_TRANSITIONS`
    - sets `completed_at`, recalculates totals, commits
-5. The view shows the message as a toast and reruns.
+5. During the commit, the audit hook in `database/audit.py` writes
+   `{"status": ["in_progress", "completed"], ...}` to `audit_log`, in the same transaction.
+6. The view shows the message as a toast and reruns.
+
+## Audit trail
+
+`database/audit.py` listens to SQLAlchemy's `after_flush` event and writes one `audit_log` row per
+created, updated or deleted record of the models in `AUDITED`, inside the same transaction. A
+rolled-back change therefore leaves no audit row. Updates store `{field: [old, new]}`; timestamps
+are ignored and `password_hash` is redacted. The acting user comes from a context variable set by
+`set_actor()`: `require_page()` sets it per page run, `app.py` clears it at the start of every run,
+and `AuthService` sets it for login events. **New models are not audited until you add them to
+`AUDITED`.**
+
+## Migrations
+
+`database/models.py` is the source of truth; `migrations/versions/` records every schema change.
+Constraint names follow the naming convention on `Base.metadata`, so migrations can alter or drop
+them on PostgreSQL too. After changing a model, run
+`alembic revision --autogenerate -m "..."`, review the file, and commit it with the model change.
+`tests/test_migrations.py` checks that upgrading an empty database produces exactly the models'
+schema, and that downgrade and upgrade both work.
 
 ## Adding a feature (example: a "Parts returned" note on orders)
 
-1. **Model:** add the column in `database/models.py`.
+1. **Model:** add the column in `database/models.py`, then
+   `alembic revision --autogenerate -m "add parts returned note"`.
 2. **Service:** add a method in `services/service_order_service.py` that validates the input and
    returns `(result, message)`.
 3. **Test:** add a test in `tests/test_service_orders.py` using the `db` and `shop` fixtures.
@@ -64,6 +87,5 @@ services translate almost one-to-one into API endpoints or Apex classes.
 
 ## Known limits
 
-- No migrations tool yet. `init_db` uses `create_all`, which creates missing tables but doesn't
-  alter existing ones. Alembic is the next step once real data must survive schema changes.
-- Users are created by the seed script only; there is no user-management screen yet.
+- The audit log grows forever. Add an archive or cleanup job once it gets large.
+- There's no "forgot password" email flow: an admin resets passwords from the Users screen.
