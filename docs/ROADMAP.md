@@ -7,7 +7,7 @@ customers back, not just software that records jobs.
 
 **Phase 1: production-ready foundation**
 - A real work-order workflow, correct stock and billing rules, and role-based access
-- SQLite by default, PostgreSQL supported, 93 automated tests
+- Runs on a single local SQLite file, automated tests
 - Invoice PDF, reports, architecture guide
 
 ## Phase 2: CRM features
@@ -16,10 +16,10 @@ customers back, not just software that records jobs.
 |---|---|---|
 | A1 | **Foundations:** database migrations (Alembic), user management, audit log | ✅ Done |
 | A2 | **Service reminders:** next-service date/km per vehicle, set when an order completes; a "due this week" list with one-click WhatsApp messages | ✅ Done |
-| A3 | **Estimates:** a quote goes to the customer, gets approved or rejected, then becomes a work order | Next |
-| A4 | **Customer 360:** timeline of visits, invoices, notes and follow-up tasks; lifetime value; "not seen in 6 months" list | Planned |
-| A5 | **GST-compliant invoices:** GSTIN, HSN/SAC codes, CGST + SGST vs IGST | Planned |
-| A6 | Technician job board, parts purchase orders | Later |
+| A3 | **Estimates:** a quote goes to the customer, gets approved or rejected, then becomes a work order | ✅ Done |
+| A4 | **Customer 360:** timeline of visits, invoices, notes and follow-up tasks; lifetime value; "not seen in 6 months" list | ✅ Done |
+| A5 | **GST-compliant invoices:** GSTIN, HSN/SAC codes, CGST + SGST vs IGST | ✅ Done |
+| A6 | Technician job board, parts purchase orders | ✅ Done |
 
 ## Future: Salesforce edition
 

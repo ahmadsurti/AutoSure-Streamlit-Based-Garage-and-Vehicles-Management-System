@@ -5,7 +5,7 @@ A short guide for anyone changing this code. Read the [README](../README.md) fir
 ## Layers
 
 ```
-views/*.py   ──calls──▶   services/*.py   ──uses──▶   database/models.py   ──▶  SQLite / PostgreSQL
+views/*.py   ──calls──▶   services/*.py   ──uses──▶   database/models.py   ──▶  SQLite (autosure.db)
 (Streamlit:               (business rules:            (tables, relationships,
  layout, forms,            validation, workflow,        allowed values)
  messages)                 stock, money, permissions)
@@ -49,6 +49,19 @@ services translate almost one-to-one into API endpoints or Apex classes.
    `{"status": ["in_progress", "completed"], ...}` to `audit_log`, in the same transaction.
 6. The view shows the message as a toast and reruns.
 
+## Key design decisions
+
+- **An estimate is a work order in the `estimate` status**, not a separate subsystem. It reuses
+  the lines, totals, numbering and screens; the only difference is that its parts don't touch
+  stock until approval (`estimate → pending` takes every part atomically, or none).
+- **Stock changes are one conditional SQL `UPDATE`** (`stock = stock - n WHERE stock >= n`), so
+  two people can never sell the last unit twice, without row locks.
+- **GST is computed per line** at the rate copied onto the line when it was added
+  (`gst_rate` on `ServiceItem`/`OrderPart`), so later catalogue changes never rewrite old bills.
+  The split (CGST+SGST vs IGST) depends on the buyer's GSTIN state vs `COMPANY_STATE_CODE`.
+- **Notes and follow-ups share one table** (`customer_activities`, `kind = note | task`); the
+  customer timeline is assembled from existing relationships rather than stored separately.
+
 ## Audit trail
 
 `database/audit.py` listens to SQLAlchemy's `after_flush` event and writes one `audit_log` row per
@@ -63,7 +76,7 @@ and `AuthService` sets it for login events. **New models are not audited until y
 
 `database/models.py` is the source of truth; `migrations/versions/` records every schema change.
 Constraint names follow the naming convention on `Base.metadata`, so migrations can alter or drop
-them on PostgreSQL too. After changing a model, run
+them later. After changing a model, run
 `alembic revision --autogenerate -m "..."`, review the file, and commit it with the model change.
 `tests/test_migrations.py` checks that upgrading an empty database produces exactly the models'
 schema, that downgrade and upgrade both work, and that a database with linked rows upgrades intact.

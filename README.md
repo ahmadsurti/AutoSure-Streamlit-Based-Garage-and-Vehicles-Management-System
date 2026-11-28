@@ -3,12 +3,13 @@
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.0-red)](https://www.sqlalchemy.org/)
-[![Tests](https://img.shields.io/badge/tests-148%20passing-success)](tests/)
+[![Tests](https://img.shields.io/badge/tests-171%20passing-success)](tests/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-Workshop management for Indian garages: customers, vehicles, work orders, parts inventory,
-GST invoicing with PDF export, payments and reports. Built with **Streamlit** and
-**SQLAlchemy**, and runs on **SQLite** (zero setup) or **PostgreSQL**.
+A CRM and workshop manager for Indian garages: estimates, work orders, a job board, GST tax
+invoices, payments, service reminders on WhatsApp, a 360° customer view with follow-ups, parts
+inventory with purchase orders, and reports. Built with **Streamlit** and **SQLAlchemy** on a
+single local **SQLite** file: no server, no setup.
 
 ---
 
@@ -16,11 +17,13 @@ GST invoicing with PDF export, payments and reports. Built with **Streamlit** an
 
 | Area | What it does |
 |---|---|
-| **Work orders** | Book a vehicle in with services from the catalogue, assign a technician, and move it through a fixed workflow (pending → in progress → completed → invoiced). Parts taken from stock are tracked on each order. |
+| **Estimates** | Quote labour and parts first and send the itemised estimate (with GST) on WhatsApp in one click. Nothing leaves stock until the customer approves; approval turns it into a work order (all parts reserved or none). |
+| **Work orders & job board** | Book a vehicle in with services from the catalogue, assign a technician, and move it through a fixed workflow (pending → in progress → completed → invoiced). A kanban job board moves jobs along with one click. Parts are taken from stock atomically. |
 | **Service reminders** | Completing a work order schedules the next service (6 months or +10,000 km by default). A Reminders screen lists who is overdue or due soon, opens WhatsApp with the message already typed, and logs who contacted whom. Snooze or opt out per vehicle. |
-| **Invoices** | One click from a completed order, with GST and discount. Record cash, UPI, card or cheque payments (partial payments supported) and download a printable PDF. |
-| **Inventory** | Parts with auto-generated SKUs (`BRK-004`), stock adjustments with reasons, low-stock alerts, and stock value at cost and retail. |
-| **Customers & vehicles** | Standard, Premium and Business customers. Indian registration numbers (`GJ-01-AB-1234`) and VINs are validated, and each vehicle keeps its service history. |
+| **GST tax invoices** | One click from a completed order. Each line is taxed at its own rate (HSN/SAC codes, 0–28% slabs); CGST + SGST inside the shop's state, IGST for out-of-state GSTINs; the discount lowers the taxable value. Financial-year invoice numbers (`INV/26-27/0001`). PDF with both GSTINs, place of supply and amount in words. Record cash, UPI, card or cheque payments (partial payments supported). |
+| **Inventory & purchase orders** | Parts with auto-generated SKUs (`BRK-004`), HSN codes and GST rates, stock adjustments, low-stock alerts. Low-stock parts become suggested purchase orders per supplier; receiving a delivery adds the stock and updates cost prices. |
+| **Customer 360** | One view per customer: visits, lifetime billing, balance, last visit, and a timeline of every order, estimate, invoice, payment, reminder and note. Notes and dated follow-ups ("call about the AC quote"), a follow-ups list, and an "at risk" list of customers not seen in 6 months. |
+| **Vehicles** | Indian registration numbers (`GJ-01-AB-1234`) and VINs are validated; each vehicle keeps its service history and schedule. Business customers can carry a GSTIN. |
 | **Reports** | Revenue, daily collections, work-order mix, customers and stock for 7, 30 or 90 days or 12 months, plus a PDF summary. |
 | **Roles & users** | Admin, Manager, Technician and Cashier each see only their own pages. Technicians can only update orders assigned to them. Admins create logins, change roles, deactivate accounts (effective immediately) and reset passwords. Everyone can change their own password. |
 | **Audit log** | Every change to customers, vehicles, orders, stock, invoices, payments and users is recorded automatically: who, when, and field-by-field before → after. Logins and failed logins too. Each work order shows its own history. |
@@ -29,6 +32,8 @@ GST invoicing with PDF export, payments and reports. Built with **Streamlit** an
 
 | From | Can move to |
 |---|---|
+| estimate | pending (customer approved: parts are taken from stock now), declined |
+| declined | estimate (customer changed their mind) |
 | pending | in progress, waiting for parts, cancelled |
 | in progress | waiting for parts, completed, cancelled |
 | waiting for parts | in progress, cancelled |
@@ -67,15 +72,9 @@ streamlit run app.py          # http://localhost:8501
 | Cashier | cashier@carservice.com | Cashier@123 | Invoices, service reminders, customer lookup, work orders (read-only) |
 | Technician | tech1@carservice.com … tech5 | Tech@123 | Their own work orders, stock (read-only) |
 
-### Using PostgreSQL
-
-Create a database, then point the app at it in `.env` (copy `.env.example`):
-
-```env
-DATABASE_URL=postgresql://postgres:your_password@localhost:5432/autosure
-```
-
-Then run `python -m database.init_db` again.
+> **Why SQLite?** One workshop, one file: it backs up by copying `autosure.db`. Moving to a
+> hosted database (e.g. Supabase/Postgres) for a client is a contained change in
+> `database/connection.py`; the services and migrations don't care.
 
 ---
 
@@ -85,17 +84,20 @@ Then run `python -m database.init_db` again.
 app.py                 Entry point and router: login, then a sidebar with only the role's pages
 config.py              Settings from environment variables / .env
 database/
-  connection.py        Engine + get_session() (SQLite or PostgreSQL)
+  connection.py        SQLite engine (atomic transactions) + get_session()
   models.py            ORM models and allowed values (Role, OrderStatus, …), the schema's source of truth
   audit.py             Automatic audit trail: one hook records every create/update/delete
   init_db.py           Runs migrations, then loads demo data
-migrations/            Alembic schema versions (0001 baseline, 0002 audit log, 0003 reminders, …)
+migrations/            Alembic schema versions (0001 baseline … 0004 estimates/GST/CRM/purchase orders)
 services/              Business rules: no Streamlit here, fully unit-tested
-  service_order_service.py   Work orders, status workflow, parts and stock
-  invoice_service.py         Invoices, GST, discounts, payments, cancellation
-  customer_service.py, vehicle_service.py, inventory_service.py, technician_service.py
+  service_order_service.py   Estimates and work orders, status workflow, parts and atomic stock
+  invoice_service.py         GST invoices, discounts, payments, cancellation
+  gst.py                     CGST/SGST vs IGST, GSTIN check, financial year, amount in words
+  customer_service.py        Customers, timeline, notes, follow-ups, at-risk list
+  inventory_service.py       Parts, stock, purchase orders
+  vehicle_service.py, technician_service.py
   permissions.py       Who may do what (the only place roles are defined)
-  numbering.py         WO-20261128-0001 / INV-… / SKU generation
+  numbering.py         WO-20261128-0001 / INV/26-27/0001 / PO/26-27/0001 / SKU generation
   auth_service.py      Login, bcrypt password hashing, password policy
   reminder_service.py  Next-service scheduling, who is due, WhatsApp links, reminder log
   user_service.py      Staff accounts, with guard rails (always one active admin)
@@ -120,10 +122,12 @@ All settings are optional; see [`.env.example`](.env.example).
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | `sqlite:///autosure.db` | Any SQLAlchemy URL |
+| `AUTOSURE_DB` | `autosure.db` | Path of the SQLite database file |
 | `COMPANY_NAME` / `_ADDRESS` / `_PHONE` / `_EMAIL` | Easy Ride Auto Service … | Printed on invoices |
-| `TAX_RATE` / `TAX_NAME` | `0.18` / `GST` | Default tax on invoices |
-| `INVOICE_PREFIX` / `ORDER_PREFIX` | `INV` / `WO` | Document number prefixes |
+| `COMPANY_GSTIN` / `COMPANY_STATE_CODE` | demo GSTIN / `24` (Gujarat) | Your GSTIN; decides CGST+SGST vs IGST |
+| `TAX_RATE` | `0.18` | Default GST rate for new parts |
+| `INVOICE_PREFIX` / `ORDER_PREFIX` / `PO_PREFIX` | `INV` / `WO` / `PO` | Document number prefixes |
+| `AT_RISK_DAYS` | `180` | "Not seen in" threshold for the at-risk list |
 | `PAYMENT_TERMS_DAYS` | `30` | Invoice due date |
 | `SERVICE_INTERVAL_MONTHS` / `SERVICE_INTERVAL_KM` | `6` / `10000` | Default gap to the next service |
 | `REMINDER_WINDOW_DAYS` | `7` | How far ahead "due soon" looks |
@@ -135,7 +139,7 @@ All settings are optional; see [`.env.example`](.env.example).
 ## Development
 
 ```bash
-python -m pytest            # 148 tests, about half a minute, no database server needed
+python -m pytest            # 171 tests, about half a minute, no database server needed
 ruff check . && ruff format .
 ```
 
