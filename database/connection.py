@@ -1,4 +1,4 @@
-"""Database engine and sessions. Works with SQLite (default) and PostgreSQL."""
+"""Database engine and sessions (a single local SQLite file)."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,7 +11,7 @@ import config
 
 
 class Base(DeclarativeBase):
-    # Predictable constraint names, so Alembic migrations can alter/drop them on any database.
+    # Predictable constraint names, so Alembic migrations can alter/drop them later.
     metadata = MetaData(
         naming_convention={
             "ix": "ix_%(column_0_label)s",
@@ -24,12 +24,10 @@ class Base(DeclarativeBase):
 
 
 def make_engine(url: str, foreign_keys: bool = True) -> Engine:
-    """Create an engine. `foreign_keys=False` is only for SQLite schema migrations."""
-    if not url.startswith("sqlite"):
-        return create_engine(url, pool_size=10, max_overflow=20, pool_pre_ping=True)
-
+    """Create a SQLite engine. `foreign_keys=False` is only for schema migrations."""
     # Streamlit reruns scripts on different threads; SQLite needs this to share a file.
-    eng = create_engine(url, connect_args={"check_same_thread": False})
+    # timeout: wait up to 15 s for another writer instead of failing with "database is locked".
+    eng = create_engine(url, connect_args={"check_same_thread": False, "timeout": 15})
 
     @event.listens_for(eng, "connect")
     def _on_connect(dbapi_conn, _record):

@@ -38,7 +38,9 @@ def login_page() -> None:
     ok, message = test_connection()
     if not ok:
         st.error(message)
-        st.info("Check DATABASE_URL in your .env file, then run `python -m database.init_db`.")
+        st.info(
+            "Run `python -m database.init_db` to create the database (AUTOSURE_DB in .env sets its path)."
+        )
         st.stop()
 
     _, middle, _ = st.columns([1, 2, 1])

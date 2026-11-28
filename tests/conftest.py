@@ -8,7 +8,7 @@ import os
 import tempfile
 from decimal import Decimal
 
-os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/autosure_test.db"
+os.environ["AUTOSURE_DB"] = f"{tempfile.mkdtemp()}/autosure_test.db"
 
 import pytest
 from sqlalchemy.orm import sessionmaker
