@@ -17,11 +17,13 @@ from database.models import (
     ServiceItem,
     ServiceOrder,
     ServiceType,
+    Vehicle,
     money,
     utcnow,
 )
 from services.numbering import next_document_number
 from services.permissions import has_permission
+from services.reminder_service import ReminderService
 
 S = OrderStatus
 
@@ -95,8 +97,23 @@ class ServiceOrderService:
         technician_id: int | None = None,
         estimated_completion: date | None = None,
         notes: str | None = None,
+        odometer_km: int | None = None,
     ) -> tuple[ServiceOrder | None, str]:
-        """Create an order and its labour lines in one transaction."""
+        """Create an order and its labour lines in one transaction.
+
+        `odometer_km` is the reading at check-in; it also updates the vehicle's mileage.
+        """
+        vehicle = self.db.get(Vehicle, vehicle_id)
+        if not vehicle:
+            return None, "Vehicle not found"
+        if odometer_km is not None:
+            if odometer_km < (vehicle.current_mileage or 0):
+                return (
+                    None,
+                    f"Odometer can't be lower than the last reading ({vehicle.current_mileage:,} km)",
+                )
+            vehicle.current_mileage = odometer_km
+
         service_types = []
         if service_type_ids:
             service_types = (
@@ -116,6 +133,7 @@ class ServiceOrderService:
                 complaint=(complaint or "").strip() or None,
                 estimated_completion=estimated_completion,
                 notes=(notes or "").strip() or None,
+                odometer_km=odometer_km,
                 status=S.PENDING,
             )
             for st in service_types:
@@ -154,6 +172,8 @@ class ServiceOrderService:
                 )
             order.status = new_status
             order.completed_at = utcnow() if new_status == S.COMPLETED else None
+            if new_status == S.COMPLETED and order.vehicle:
+                ReminderService.schedule_next_service(order.vehicle, order.odometer_km)
 
         if diagnosis is not None:
             order.diagnosis = diagnosis.strip() or None

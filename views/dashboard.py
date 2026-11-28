@@ -11,6 +11,7 @@ from services.customer_service import CustomerService
 from services.inventory_service import InventoryService
 from services.invoice_service import InvoiceService
 from services.permissions import accessible_pages, has_permission
+from services.reminder_service import ReminderService
 from services.service_order_service import ServiceOrderService
 from services.vehicle_service import VehicleService
 from utils.ui import (
@@ -24,6 +25,7 @@ from utils.ui import (
 user = require_page("dashboard")
 role = user["role"]
 sees_money = has_permission(role, "reports") or has_permission(role, "invoices")
+sees_reminders = has_permission(role, "reminders")
 
 CHART_COLORS = ["#d97757", "#7c9a6d", "#7a8fa3", "#c85a54", "#6b6757", "#b8a88a"]
 CHART_LAYOUT = dict(
@@ -48,14 +50,18 @@ try:
         invoices = InvoiceService(db)
         low_stock = inventory.get_low_stock()
 
+        reminders_due = ReminderService(db).due() if sees_reminders else []
+
         st.markdown("### Overview")
-        cols = st.columns(5)
+        cols = st.columns(6)
         cols[0].metric("👥 Customers", CustomerService(db).get_count())
         cols[1].metric("🚗 Vehicles", VehicleService(db).get_count())
         cols[2].metric("🔧 Active orders", orders.get_active_count())
         cols[3].metric("📦 Low-stock items", len(low_stock))
         if sees_money:
             cols[4].metric("💰 Open invoices", len(invoices.get_outstanding()))
+        if sees_reminders:
+            cols[5].metric("🔔 Services due", len(reminders_due))
 
         st.divider()
         left, right = st.columns(2)
@@ -107,6 +113,14 @@ try:
                 )
         else:
             st.success("✅ All stock levels are healthy")
+
+        if reminders_due:
+            overdue_services = sum(i.overdue for i in reminders_due)
+            st.info(
+                f"🔔 **{len(reminders_due)} vehicles** are due for service"
+                + (f" ({overdue_services} overdue)" if overdue_services else "")
+                + ". Send reminders from the Reminders page."
+            )
 
         if sees_money and (overdue := invoices.get_overdue()):
             st.error(f"💰 **{len(overdue)} invoices** are overdue")

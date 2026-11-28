@@ -196,6 +196,13 @@ def new_order_form(db) -> None:
             format_func=lambda t: "Unassigned" if t is None else t.name,
         )
         due = left.date_input("Estimated completion", value=date.today())
+        odometer = left.number_input(
+            "Odometer reading (km)",
+            min_value=0,
+            value=None,
+            placeholder="from the dashboard",
+            help="Used to plan the next service by kilometres",
+        )
         chosen = right.multiselect(
             "Services", services, format_func=lambda s: f"{s.name} · {money(s.base_price)}"
         )
@@ -212,6 +219,7 @@ def new_order_form(db) -> None:
                 technician_id=technician.id if technician else None,
                 estimated_completion=due,
                 notes=notes,
+                odometer_km=int(odometer) if odometer is not None else None,
             )
             show_result(order, msg)
 

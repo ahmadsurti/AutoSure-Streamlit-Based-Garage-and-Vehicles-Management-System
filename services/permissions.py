@@ -15,12 +15,13 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "inventory",
         "invoices",
         "reports",
+        "reminders",
         SELF_SERVICE,
     },
     # Technicians see orders and stock, and may only update orders assigned to them.
     Role.TECHNICIAN: {"view_orders", "update_own_orders", "view_inventory", SELF_SERVICE},
-    # Cashiers handle billing and can look customers up, but not edit them.
-    Role.CASHIER: {"invoices", "view_orders", "view_customers", SELF_SERVICE},
+    # Cashiers run the front desk: billing, customer lookup and service reminders.
+    Role.CASHIER: {"invoices", "view_orders", "view_customers", "reminders", SELF_SERVICE},
 }
 
 # A page is visible if the role has ANY of the listed permissions. Order = sidebar order.
@@ -29,6 +30,7 @@ PAGE_PERMISSIONS: dict[str, set[str]] = {
     "customers": {"customers", "view_customers"},
     "vehicles": {"vehicles"},
     "service_orders": {"orders", "view_orders"},
+    "reminders": {"reminders"},
     "inventory": {"inventory", "view_inventory"},
     "invoices": {"invoices"},
     "reports": {"reports"},

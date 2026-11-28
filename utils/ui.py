@@ -39,6 +39,7 @@ PAGES = {
     "customers": {"file": "views/customers.py", "title": "Customers", "icon": "👥"},
     "vehicles": {"file": "views/vehicles.py", "title": "Vehicles", "icon": "🚗"},
     "service_orders": {"file": "views/work_orders.py", "title": "Work Orders", "icon": "🔧"},
+    "reminders": {"file": "views/reminders.py", "title": "Reminders", "icon": "🔔"},
     "inventory": {"file": "views/inventory.py", "title": "Inventory", "icon": "📦"},
     "invoices": {"file": "views/invoices.py", "title": "Invoices", "icon": "🧾"},
     "reports": {"file": "views/reports.py", "title": "Reports", "icon": "📈"},

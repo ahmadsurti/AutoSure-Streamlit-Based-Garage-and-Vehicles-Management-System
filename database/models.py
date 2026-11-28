@@ -14,6 +14,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    false,
 )
 from sqlalchemy.orm import relationship
 
@@ -127,8 +128,18 @@ class Vehicle(Base):
     notes = Column(Text)
     created_at = Column(DateTime, default=utcnow)
 
+    # Service schedule (set automatically when a work order is completed; editable).
+    last_service_date = Column(Date)
+    next_service_date = Column(Date, index=True)
+    next_service_km = Column(Integer)
+    remind_after = Column(Date)  # snoozed: don't show in reminders before this date
+    reminders_opt_out = Column(Boolean, default=False, nullable=False, server_default=false())
+
     customer = relationship("Customer", back_populates="vehicles")
     service_orders = relationship("ServiceOrder", back_populates="vehicle")
+    reminders = relationship(
+        "ServiceReminder", back_populates="vehicle", order_by="ServiceReminder.sent_at.desc()"
+    )
 
     @property
     def display_name(self) -> str:
@@ -220,6 +231,7 @@ class ServiceOrder(Base):
     parts_total = Column(DECIMAL(10, 2), default=0)
     total_amount = Column(DECIMAL(10, 2), default=0)
     notes = Column(Text)
+    odometer_km = Column(Integer)  # reading when the vehicle came in
     estimated_completion = Column(Date)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
@@ -369,3 +381,26 @@ class AuditLog(Base):
 
     def __repr__(self):
         return f"<AuditLog {self.action} {self.entity}#{self.entity_id}>"
+
+
+class ReminderChannel(StrEnum):
+    WHATSAPP = "whatsapp"
+    CALL = "call"
+    SMS = "sms"
+
+
+class ServiceReminder(Base):
+    """A service reminder sent to a customer (who sent it, how, and any note)."""
+
+    __tablename__ = "service_reminders"
+
+    id = Column(Integer, primary_key=True)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="CASCADE"), nullable=False)
+    sent_at = Column(DateTime, default=utcnow, nullable=False)
+    sent_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    channel = Column(String(20), nullable=False)
+    due_date = Column(Date)  # the service date this reminder was about
+    note = Column(Text)
+
+    vehicle = relationship("Vehicle", back_populates="reminders")
+    sender = relationship("User")

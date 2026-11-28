@@ -8,6 +8,7 @@ import streamlit as st
 from database.connection import get_session
 from services.customer_service import CustomerService
 from services.permissions import has_permission
+from services.reminder_service import ReminderService
 from services.vehicle_service import VehicleService
 from utils.ui import (
     money,
@@ -75,6 +76,52 @@ def vehicle_form(key: str, customers: list, vehicle=None) -> dict | None:
     return None
 
 
+def service_schedule(db, vehicle) -> None:
+    """Next-service plan, reminder settings and reminder history for one vehicle."""
+    reminders = ReminderService(db)
+    st.markdown("**Service schedule**")
+    cols = st.columns(3)
+    cols[0].metric(
+        "Last service",
+        f"{vehicle.last_service_date:%d %b %Y}" if vehicle.last_service_date else "-",
+    )
+    cols[1].metric(
+        "Next service",
+        f"{vehicle.next_service_date:%d %b %Y}" if vehicle.next_service_date else "-",
+    )
+    cols[2].metric("…or at", f"{vehicle.next_service_km:,} km" if vehicle.next_service_km else "-")
+    if vehicle.reminders_opt_out:
+        st.caption("🔕 Reminders are off for this vehicle.")
+
+    with st.expander("🗓️ Change schedule / reminders"):
+        with st.form(f"schedule_{vehicle.id}"):
+            c1, c2 = st.columns(2)
+            next_date = c1.date_input("Next service date", value=vehicle.next_service_date)
+            next_km = c2.number_input(
+                "Next service at (km)",
+                min_value=0,
+                value=vehicle.next_service_km,
+                placeholder="optional",
+            )
+            opt_out = st.toggle(
+                "Customer doesn't want reminders", value=bool(vehicle.reminders_opt_out)
+            )
+            if st.form_submit_button("Save schedule"):
+                updated, msg = reminders.set_schedule(
+                    vehicle.id, next_date, int(next_km) if next_km is not None else None
+                )
+                if updated and opt_out != bool(vehicle.reminders_opt_out):
+                    reminders.set_opt_out(vehicle.id, opt_out)
+                if show_result(updated, msg):
+                    st.rerun()
+        if vehicle.reminders:
+            st.markdown("**Reminders sent**")
+            for r in vehicle.reminders[:10]:
+                who = r.sender.full_name if r.sender else "-"
+                note = f": {r.note}" if r.note else ""
+                st.markdown(f"- {r.sent_at:%d %b %Y} · {r.channel} · {who}{note}")
+
+
 def show_vehicle(svc: VehicleService, vehicle, customers: list) -> None:
     st.subheader(f"{vehicle.display_name} · {vehicle.license_plate or 'no plate'}")
     left, mid, right = st.columns(3)
@@ -85,6 +132,8 @@ def show_vehicle(svc: VehicleService, vehicle, customers: list) -> None:
     )
     if vehicle.notes:
         st.markdown(f"**Notes:** {vehicle.notes}")
+
+    service_schedule(svc.db, vehicle)
 
     history = svc.get_service_history(vehicle.id)
     st.markdown("**Service history**" if history else "_No service history yet._")

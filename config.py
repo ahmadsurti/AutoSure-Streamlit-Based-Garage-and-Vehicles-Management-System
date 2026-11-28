@@ -39,6 +39,11 @@ class Config:
     ORDER_PREFIX = os.getenv("ORDER_PREFIX", "WO")
     PAYMENT_TERMS_DAYS = int(os.getenv("PAYMENT_TERMS_DAYS", "30"))
 
+    # Service reminders: default interval after a service, and how far ahead "due soon" looks.
+    SERVICE_INTERVAL_MONTHS = int(os.getenv("SERVICE_INTERVAL_MONTHS", "6"))
+    SERVICE_INTERVAL_KM = int(os.getenv("SERVICE_INTERVAL_KM", "10000"))
+    REMINDER_WINDOW_DAYS = int(os.getenv("REMINDER_WINDOW_DAYS", "7"))
+
     SESSION_TIMEOUT_MINUTES = int(os.getenv("SESSION_TIMEOUT_MINUTES", "60"))
     DEFAULT_REORDER_LEVEL = int(os.getenv("LOW_STOCK_THRESHOLD", "10"))
 

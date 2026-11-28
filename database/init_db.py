@@ -342,6 +342,7 @@ def seed_work_orders(db):
             [services[n] for n in service_names],
             complaint=complaint,
             technician_id=tech.id,
+            odometer_km=(vehicle.current_mileage or 0) + 450,  # driven since it was registered
         )
         return o
 
@@ -371,6 +372,27 @@ def seed_work_orders(db):
     print("Work orders seeded.\n")
 
 
+def seed_service_schedules(db):
+    """Give vehicles without a schedule one, so the Reminders page has something to show."""
+    from datetime import date, timedelta
+
+    from services.reminder_service import add_months
+
+    print("Seeding service schedules...")
+    today = date.today()
+    plans = {  # license plate -> (last service, next service)
+        "GJ01JK7890": (add_months(today, -7), add_months(today, -1)),  # overdue
+        "GJ01GH3456": (add_months(today, -6) + timedelta(days=3), today + timedelta(days=3)),
+        "GJ01EF9012": (add_months(today, -5), today + timedelta(days=20)),
+    }
+    for vehicle in db.query(Vehicle).filter(Vehicle.license_plate.in_(plans)):
+        if vehicle.next_service_date is None:
+            vehicle.last_service_date, vehicle.next_service_date = plans[vehicle.license_plate]
+            vehicle.next_service_km = (vehicle.current_mileage or 0) + 5000
+    db.commit()
+    print("Service schedules seeded.\n")
+
+
 def main():
     print("=" * 50)
     print("AutoSure — database setup")
@@ -388,6 +410,7 @@ def main():
         seed_customers(db)
         seed_vehicles(db)
         seed_work_orders(db)
+        seed_service_schedules(db)
         print("=" * 50)
         print("Done. Demo logins: admin@carservice.com / Admin@123")
         print("=" * 50)
