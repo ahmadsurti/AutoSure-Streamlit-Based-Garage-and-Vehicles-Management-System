@@ -11,6 +11,7 @@ import time
 import streamlit as st
 
 import config
+from database.audit import set_actor
 from database.connection import get_session, test_connection
 from services.auth_service import AuthService
 from services.permissions import accessible_pages
@@ -66,6 +67,7 @@ def login_page() -> None:
 
 
 apply_theme()
+set_actor(None)  # never let a previous run's user leak into this one
 user = st.session_state.get("user")
 if user:
     pages = [

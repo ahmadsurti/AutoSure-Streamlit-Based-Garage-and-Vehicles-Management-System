@@ -3,17 +3,27 @@
 from database.models import Role
 
 ALL = "all"
+SELF_SERVICE = "self_service"  # every logged-in user: change own password, etc.
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
+    # Admins can do everything, including "manage_users" and "view_audit".
     Role.ADMIN: {ALL},
-    Role.MANAGER: {"customers", "vehicles", "orders", "inventory", "invoices", "reports"},
+    Role.MANAGER: {
+        "customers",
+        "vehicles",
+        "orders",
+        "inventory",
+        "invoices",
+        "reports",
+        SELF_SERVICE,
+    },
     # Technicians see orders and stock, and may only update orders assigned to them.
-    Role.TECHNICIAN: {"view_orders", "update_own_orders", "view_inventory"},
+    Role.TECHNICIAN: {"view_orders", "update_own_orders", "view_inventory", SELF_SERVICE},
     # Cashiers handle billing and can look customers up, but not edit them.
-    Role.CASHIER: {"invoices", "view_orders", "view_customers"},
+    Role.CASHIER: {"invoices", "view_orders", "view_customers", SELF_SERVICE},
 }
 
-# A page is visible if the role has ANY of the listed permissions.
+# A page is visible if the role has ANY of the listed permissions. Order = sidebar order.
 PAGE_PERMISSIONS: dict[str, set[str]] = {
     "dashboard": {"orders", "view_orders", "reports"},
     "customers": {"customers", "view_customers"},
@@ -22,6 +32,9 @@ PAGE_PERMISSIONS: dict[str, set[str]] = {
     "inventory": {"inventory", "view_inventory"},
     "invoices": {"invoices"},
     "reports": {"reports"},
+    "users": {"manage_users"},
+    "audit": {"view_audit"},
+    "account": {SELF_SERVICE},
 }
 
 

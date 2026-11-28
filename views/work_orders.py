@@ -12,6 +12,7 @@ import streamlit as st
 import config
 from database.connection import get_session
 from database.models import OrderStatus, ServiceType
+from services.audit_service import AuditService, describe_changes
 from services.customer_service import CustomerService
 from services.inventory_service import InventoryService
 from services.invoice_service import InvoiceService
@@ -79,6 +80,15 @@ def order_panel(db, order) -> None:
     cols[0].metric("Labour", money(order.labor_total))
     cols[1].metric("Parts", money(order.parts_total))
     cols[2].metric("Total (before tax)", money(order.total_amount))
+
+    with st.expander("🕓 History"):
+        for entry in AuditService(db).history("service_orders", order.id):
+            who = entry.user.full_name if entry.user else "system"
+            detail = describe_changes(entry)
+            st.markdown(
+                f"- {entry.at:%d %b %H:%M} · **{who}** · {entry.action}"
+                + (f": {detail}" if detail else "")
+            )
 
     if can_update(order):
         next_statuses = orders.allowed_next_statuses(order)

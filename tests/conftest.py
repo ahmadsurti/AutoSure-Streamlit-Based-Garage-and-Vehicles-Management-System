@@ -13,8 +13,17 @@ os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/autosure_test.db"
 import pytest
 from sqlalchemy.orm import sessionmaker
 
+from database.audit import set_actor
 from database.connection import Base, make_engine
 from database.models import Customer, Part, ServiceType, Technician, Vehicle
+
+
+@pytest.fixture(autouse=True)
+def _no_actor():
+    """Each test starts with no logged-in user attached to audit entries."""
+    set_actor(None)
+    yield
+    set_actor(None)
 
 
 @pytest.fixture

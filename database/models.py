@@ -349,3 +349,23 @@ class Payment(Base):
 
     invoice = relationship("Invoice", back_populates="payments")
     receiver = relationship("User", back_populates="payments_received")
+
+
+class AuditLog(Base):
+    """Who changed what, and when. Written automatically by database/audit.py."""
+
+    __tablename__ = "audit_log"
+
+    id = Column(Integer, primary_key=True)
+    at = Column(DateTime, default=utcnow, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    action = Column(String(20), nullable=False)  # create | update | delete | login | login_failed
+    entity = Column(String(50), nullable=False, index=True)  # table name, e.g. "service_orders"
+    entity_id = Column(Integer)
+    label = Column(String(200))  # human-readable, e.g. "WO-20261128-0001"
+    changes = Column(Text)  # JSON {"field": [old, new]} for updates
+
+    user = relationship("User")
+
+    def __repr__(self):
+        return f"<AuditLog {self.action} {self.entity}#{self.entity_id}>"

@@ -7,7 +7,9 @@ from pathlib import Path
 import streamlit as st
 
 import config
-from database.models import CustomerType, OrderStatus
+from database.audit import set_actor
+from database.connection import get_session
+from database.models import CustomerType, OrderStatus, User
 from services.permissions import accessible_pages, can_access_page
 
 log = logging.getLogger("autosure")
@@ -40,6 +42,9 @@ PAGES = {
     "inventory": {"file": "views/inventory.py", "title": "Inventory", "icon": "📦"},
     "invoices": {"file": "views/invoices.py", "title": "Invoices", "icon": "🧾"},
     "reports": {"file": "views/reports.py", "title": "Reports", "icon": "📈"},
+    "users": {"file": "views/users.py", "title": "Users", "icon": "🔐"},
+    "audit": {"file": "views/audit.py", "title": "Audit Log", "icon": "📜"},
+    "account": {"file": "views/account.py", "title": "My Account", "icon": "👤"},
 }
 STYLESHEET = Path(__file__).parent.parent / "static" / "styles.css"
 
@@ -70,6 +75,21 @@ def require_page(page: str) -> dict:
         st.warning("Your session expired. Please refresh the page to log in again.")
         st.stop()
     st.session_state["last_activity"] = now
+
+    # Re-read the account every run, so deactivation or a role change takes effect at once.
+    with get_session() as db:
+        account = db.get(User, user["id"])
+        if not account or not account.is_active:
+            st.session_state.clear()
+            st.error("Your account has been deactivated. Contact your administrator.")
+            st.stop()
+        user = st.session_state["user"] = {
+            **user,
+            "role": account.role,
+            "full_name": account.full_name,
+            "technician_id": account.technician_id,
+        }
+    set_actor(user["id"])  # every change made on this page run is audited under this user
 
     with st.sidebar:
         st.markdown(f"**{user['full_name']}**  \n{user['role'].title()}")

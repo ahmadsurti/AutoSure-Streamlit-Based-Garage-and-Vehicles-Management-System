@@ -137,4 +137,6 @@ def test_permissions():
     assert not has_permission(None, "reports")
     assert can_access_page("cashier", "customers")  # read-only lookup
     assert not can_access_page("technician", "invoices")
-    assert accessible_pages("technician") == ["dashboard", "service_orders", "inventory"]
+    assert accessible_pages("technician") == ["dashboard", "service_orders", "inventory", "account"]
+    assert not can_access_page("manager", "users") and not can_access_page("manager", "audit")
+    assert can_access_page("admin", "audit")
