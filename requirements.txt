@@ -1,5 +1,6 @@
 streamlit>=1.40
 SQLAlchemy>=2.0.30
+alembic>=1.13
 bcrypt>=4.1
 pandas>=2.1
 plotly>=5.18

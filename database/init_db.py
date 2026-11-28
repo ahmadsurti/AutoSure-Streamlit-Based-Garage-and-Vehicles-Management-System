@@ -1,19 +1,34 @@
-"""Create tables and load demo data. Safe to re-run: existing rows are skipped.
+"""Bring the database schema up to date, then load demo data. Safe to re-run.
 
-python -m database.init_db
+python -m database.init_db            # migrate + demo data
+python -m database.init_db --no-demo  # migrate only (a real workshop's database)
 """
 
+import sys
 from decimal import Decimal
+from pathlib import Path
 
-from database.connection import Base, SessionLocal, engine
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import inspect
+
+from database.connection import SessionLocal, engine
 from database.models import Customer, Part, ServiceType, Technician, User, Vehicle
 from services.auth_service import hash_password
 
+ALEMBIC_INI = Path(__file__).resolve().parent.parent / "alembic.ini"
+BASELINE = "0001"  # the schema Phase 1 created with create_all(), before migrations existed
 
-def create_tables():
-    print("Creating database tables...")
-    Base.metadata.create_all(bind=engine)
-    print("Tables created.\n")
+
+def migrate() -> None:
+    """Apply all Alembic migrations. Databases made before migrations existed are adopted."""
+    cfg = Config(str(ALEMBIC_INI))
+    tables = set(inspect(engine).get_table_names())
+    if tables and "alembic_version" not in tables:
+        print(f"Existing database without migration history: marking it as {BASELINE}.")
+        command.stamp(cfg, BASELINE)
+    command.upgrade(cfg, "head")
+    print("Schema is up to date.\n")
 
 
 def seed_users(db):
@@ -361,7 +376,9 @@ def main():
     print("AutoSure — database setup")
     print("=" * 50 + "\n")
 
-    create_tables()
+    migrate()
+    if "--no-demo" in sys.argv:
+        return
     db = SessionLocal()
     try:
         seed_users(db)
