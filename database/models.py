@@ -1,328 +1,351 @@
-"""
-SQLAlchemy Models
-Database models for AutoSure
-"""
+"""ORM models. These classes are the single source of truth for the database schema."""
 
-from datetime import datetime, date
-from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, Date, DECIMAL, ForeignKey, CheckConstraint, Index
+from datetime import UTC, datetime
+from decimal import Decimal
+from enum import StrEnum
+
+from sqlalchemy import (
+    DECIMAL,
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
 from sqlalchemy.orm import relationship
+
 from database.connection import Base
+
+ZERO = Decimal("0.00")
+
+
+def utcnow() -> datetime:
+    """Naive UTC timestamp (what the DateTime columns store)."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def money(value) -> Decimal:
+    """Any number -> Decimal rounded to paise. Never do money maths with floats."""
+    return Decimal(str(value or 0)).quantize(Decimal("0.01"))
+
+
+# ── Allowed values for string columns ────────────────────────────────────────
+
+
+class Role(StrEnum):
+    ADMIN = "admin"
+    MANAGER = "manager"
+    TECHNICIAN = "technician"
+    CASHIER = "cashier"
+
+
+class CustomerType(StrEnum):
+    REGULAR = "regular"
+    VIP = "vip"
+    WHOLESALE = "wholesale"
+
+
+class OrderStatus(StrEnum):
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    WAITING_PARTS = "waiting_parts"
+    COMPLETED = "completed"
+    INVOICED = "invoiced"
+    CANCELLED = "cancelled"
+
+
+class InvoiceStatus(StrEnum):
+    UNPAID = "unpaid"
+    PARTIAL = "partial"
+    PAID = "paid"
+    CANCELLED = "cancelled"
+
+
+# ── Models ───────────────────────────────────────────────────────────────────
 
 
 class User(Base):
-    """System users with authentication and role-based access"""
-    __tablename__ = 'users'
+    """A person who can log in. Technician users are linked to their Technician record."""
 
-    id = Column(Integer, primary_key=True, index=True)
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True)
     username = Column(String(50), unique=True, nullable=False)
     email = Column(String(100), unique=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
     full_name = Column(String(100), nullable=False)
     role = Column(String(20), nullable=False)
     is_active = Column(Boolean, default=True)
-    technician_id = Column(Integer, ForeignKey('technicians.id', ondelete='SET NULL'), nullable=True)
-    last_login = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    technician_id = Column(Integer, ForeignKey("technicians.id", ondelete="SET NULL"))
+    last_login = Column(DateTime)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
-    # Relationships
     payments_received = relationship("Payment", back_populates="receiver")
-    technician = relationship("Technician", foreign_keys=[technician_id])
+    technician = relationship("Technician")
 
     def __repr__(self):
-        return f"<User(id={self.id}, username='{self.username}', role='{self.role}')>"
+        return f"<User {self.username} ({self.role})>"
 
 
 class Customer(Base):
-    """Customer profiles with contact information"""
-    __tablename__ = 'customers'
+    __tablename__ = "customers"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     name = Column(String(100), nullable=False)
-    phone = Column(String(20), nullable=True)
-    email = Column(String(100), nullable=True)
-    address = Column(Text, nullable=True)
-    customer_type = Column(String(20), default='regular')
-    notes = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    phone = Column(String(20))
+    email = Column(String(100))
+    address = Column(Text)
+    customer_type = Column(String(20), default=CustomerType.REGULAR)
+    notes = Column(Text)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
-    # Relationships
     vehicles = relationship("Vehicle", back_populates="customer")
     service_orders = relationship("ServiceOrder", back_populates="customer")
     invoices = relationship("Invoice", back_populates="customer")
 
     def __repr__(self):
-        return f"<Customer(id={self.id}, name='{self.name}', type='{self.customer_type}')>"
+        return f"<Customer {self.id} {self.name}>"
 
 
 class Vehicle(Base):
-    """Vehicle records linked to customers"""
-    __tablename__ = 'vehicles'
+    __tablename__ = "vehicles"
 
-    id = Column(Integer, primary_key=True, index=True)
-    customer_id = Column(Integer, ForeignKey('customers.id', ondelete='SET NULL'), nullable=True)
+    id = Column(Integer, primary_key=True)
+    customer_id = Column(Integer, ForeignKey("customers.id", ondelete="SET NULL"))
     make = Column(String(50), nullable=False)
     model = Column(String(50), nullable=False)
-    year = Column(Integer, nullable=True)
-    vin = Column(String(17), unique=True, nullable=True)
-    license_plate = Column(String(20), nullable=True)
-    color = Column(String(30), nullable=True)
-    current_mileage = Column(Integer, nullable=True)
-    notes = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    year = Column(Integer)
+    vin = Column(String(17), unique=True)
+    license_plate = Column(String(20), unique=True)
+    color = Column(String(30))
+    current_mileage = Column(Integer)
+    notes = Column(Text)
+    created_at = Column(DateTime, default=utcnow)
 
-    # Relationships
     customer = relationship("Customer", back_populates="vehicles")
     service_orders = relationship("ServiceOrder", back_populates="vehicle")
 
-    def __repr__(self):
-        return f"<Vehicle(id={self.id}, make='{self.make}', model='{self.model}', plate='{self.license_plate}')>"
-
     @property
-    def display_name(self):
-        """Return a formatted vehicle name"""
-        year_str = str(self.year) if self.year else ""
-        return f"{year_str} {self.make} {self.model}".strip()
+    def display_name(self) -> str:
+        return f"{self.year or ''} {self.make} {self.model}".strip()
+
+    def __repr__(self):
+        return f"<Vehicle {self.id} {self.display_name} {self.license_plate}>"
 
 
 class Technician(Base):
-    """Workshop technicians/employees"""
-    __tablename__ = 'technicians'
+    __tablename__ = "technicians"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     name = Column(String(100), nullable=False)
-    employee_id = Column(String(20), unique=True, nullable=True)
-    specialty = Column(String(100), nullable=True)
-    hourly_rate = Column(DECIMAL(10, 2), nullable=True)
-    phone = Column(String(20), nullable=True)
+    employee_id = Column(String(20), unique=True)
+    specialty = Column(String(100))
+    hourly_rate = Column(DECIMAL(10, 2))
+    phone = Column(String(20))
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
-    # Relationships
     service_orders = relationship("ServiceOrder", back_populates="technician")
 
     def __repr__(self):
-        return f"<Technician(id={self.id}, name='{self.name}', specialty='{self.specialty}')>"
+        return f"<Technician {self.id} {self.name}>"
 
 
 class ServiceType(Base):
-    """Catalog of available services"""
-    __tablename__ = 'service_types'
+    """Catalog of services the workshop offers (e.g. "Wheel Alignment", 1.0 h, ₹1000)."""
 
-    id = Column(Integer, primary_key=True, index=True)
+    __tablename__ = "service_types"
+
+    id = Column(Integer, primary_key=True)
     name = Column(String(100), nullable=False)
-    description = Column(Text, nullable=True)
-    category = Column(String(50), nullable=True)
-    standard_hours = Column(DECIMAL(5, 2), default=1.0)
-    base_price = Column(DECIMAL(10, 2), nullable=True)
+    description = Column(Text)
+    category = Column(String(50))
+    standard_hours = Column(DECIMAL(5, 2), default=1)
+    base_price = Column(DECIMAL(10, 2))
     is_active = Column(Boolean, default=True)
 
-    # Relationships
     service_items = relationship("ServiceItem", back_populates="service_type")
 
     def __repr__(self):
-        return f"<ServiceType(id={self.id}, name='{self.name}', hours={self.standard_hours})>"
+        return f"<ServiceType {self.id} {self.name}>"
 
 
 class Part(Base):
-    """Inventory parts with pricing and stock levels"""
-    __tablename__ = 'parts'
+    __tablename__ = "parts"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     sku = Column(String(50), unique=True, nullable=False)
     name = Column(String(150), nullable=False)
-    category = Column(String(50), nullable=True)
-    description = Column(Text, nullable=True)
-    cost_price = Column(DECIMAL(10, 2), nullable=True)
+    category = Column(String(50))
+    description = Column(Text)
+    cost_price = Column(DECIMAL(10, 2))
     selling_price = Column(DECIMAL(10, 2), nullable=False)
     stock_quantity = Column(Integer, default=0)
     reorder_level = Column(Integer, default=10)
-    location = Column(String(50), nullable=True)
-    supplier = Column(String(100), nullable=True)
+    location = Column(String(50))
+    supplier = Column(String(100))
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
-    # Relationships
     order_parts = relationship("OrderPart", back_populates="part")
 
-    def __repr__(self):
-        return f"<Part(id={self.id}, sku='{self.sku}', name='{self.name}', stock={self.stock_quantity})>"
-
     @property
-    def is_low_stock(self):
-        """Check if part is below reorder level"""
+    def is_low_stock(self) -> bool:
         return self.stock_quantity <= self.reorder_level
+
+    def __repr__(self):
+        return f"<Part {self.sku} stock={self.stock_quantity}>"
 
 
 class ServiceOrder(Base):
-    """Main service transaction tracking"""
-    __tablename__ = 'service_orders'
+    """A work order: one vehicle visit, with labour lines (ServiceItem) and parts (OrderPart)."""
 
-    id = Column(Integer, primary_key=True, index=True)
-    order_number = Column(String(20), unique=True, nullable=False)
-    customer_id = Column(Integer, ForeignKey('customers.id'), nullable=True)
-    vehicle_id = Column(Integer, ForeignKey('vehicles.id'), nullable=True)
-    technician_id = Column(Integer, ForeignKey('technicians.id', ondelete='SET NULL'), nullable=True)
-    status = Column(String(20), default='pending')
-    complaint = Column(Text, nullable=True)
-    diagnosis = Column(Text, nullable=True)
+    __tablename__ = "service_orders"
+
+    id = Column(Integer, primary_key=True)
+    order_number = Column(String(30), unique=True, nullable=False)
+    customer_id = Column(Integer, ForeignKey("customers.id"))
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id"))
+    technician_id = Column(Integer, ForeignKey("technicians.id", ondelete="SET NULL"))
+    status = Column(String(20), default=OrderStatus.PENDING, nullable=False)
+    complaint = Column(Text)
+    diagnosis = Column(Text)
     labor_total = Column(DECIMAL(10, 2), default=0)
     parts_total = Column(DECIMAL(10, 2), default=0)
     total_amount = Column(DECIMAL(10, 2), default=0)
-    notes = Column(Text, nullable=True)
-    estimated_completion = Column(Date, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-    completed_at = Column(DateTime, nullable=True)
+    notes = Column(Text)
+    estimated_completion = Column(Date)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    completed_at = Column(DateTime)
 
-    # Relationships
     customer = relationship("Customer", back_populates="service_orders")
     vehicle = relationship("Vehicle", back_populates="service_orders")
     technician = relationship("Technician", back_populates="service_orders")
-    service_items = relationship("ServiceItem", back_populates="service_order", cascade="all, delete-orphan")
-    order_parts = relationship("OrderPart", back_populates="service_order", cascade="all, delete-orphan")
+    service_items = relationship(
+        "ServiceItem", back_populates="service_order", cascade="all, delete-orphan"
+    )
+    order_parts = relationship(
+        "OrderPart", back_populates="service_order", cascade="all, delete-orphan"
+    )
     invoice = relationship("Invoice", back_populates="service_order", uselist=False)
 
-    def __repr__(self):
-        return f"<ServiceOrder(id={self.id}, order_number='{self.order_number}', status='{self.status}')>"
-
-    def calculate_totals(self):
-        """Recalculate order totals from items and parts"""
-        labor_total = sum(item.labor_cost or 0 for item in self.service_items)
-        parts_total = sum(part.total_price or 0 for part in self.order_parts)
-        self.labor_total = labor_total
-        self.parts_total = parts_total
-        self.total_amount = labor_total + parts_total
+    def calculate_totals(self) -> Decimal:
+        """Recompute labour, parts and grand totals from the line items."""
+        self.labor_total = sum((money(i.labor_cost) for i in self.service_items), ZERO)
+        self.parts_total = sum((money(p.total_price) for p in self.order_parts), ZERO)
+        self.total_amount = self.labor_total + self.parts_total
         return self.total_amount
+
+    def __repr__(self):
+        return f"<ServiceOrder {self.order_number} {self.status}>"
 
 
 class ServiceItem(Base):
-    """Individual service line items"""
-    __tablename__ = 'service_items'
+    """One labour line on a work order."""
 
-    id = Column(Integer, primary_key=True, index=True)
-    service_order_id = Column(Integer, ForeignKey('service_orders.id', ondelete='CASCADE'), nullable=False)
-    service_type_id = Column(Integer, ForeignKey('service_types.id'), nullable=True)
-    description = Column(Text, nullable=True)
-    labor_hours = Column(DECIMAL(5, 2), nullable=True)
-    labor_rate = Column(DECIMAL(10, 2), nullable=True)
-    labor_cost = Column(DECIMAL(10, 2), nullable=True)
-    status = Column(String(20), default='pending')
+    __tablename__ = "service_items"
 
-    # Relationships
+    id = Column(Integer, primary_key=True)
+    service_order_id = Column(
+        Integer, ForeignKey("service_orders.id", ondelete="CASCADE"), nullable=False
+    )
+    service_type_id = Column(Integer, ForeignKey("service_types.id"))
+    description = Column(Text)
+    labor_hours = Column(DECIMAL(5, 2))
+    labor_rate = Column(DECIMAL(10, 2))
+    labor_cost = Column(DECIMAL(10, 2))
+    status = Column(String(20), default="pending")
+
     service_order = relationship("ServiceOrder", back_populates="service_items")
     service_type = relationship("ServiceType", back_populates="service_items")
 
-    def __repr__(self):
-        return f"<ServiceItem(id={self.id}, order_id={self.service_order_id}, cost={self.labor_cost})>"
-
 
 class OrderPart(Base):
-    """Parts used in service orders (junction table)"""
-    __tablename__ = 'order_parts'
+    """A part used on a work order, with the price at the time it was added."""
 
-    id = Column(Integer, primary_key=True, index=True)
-    service_order_id = Column(Integer, ForeignKey('service_orders.id', ondelete='CASCADE'), nullable=False)
-    part_id = Column(Integer, ForeignKey('parts.id'), nullable=False)
+    __tablename__ = "order_parts"
+
+    id = Column(Integer, primary_key=True)
+    service_order_id = Column(
+        Integer, ForeignKey("service_orders.id", ondelete="CASCADE"), nullable=False
+    )
+    part_id = Column(Integer, ForeignKey("parts.id"), nullable=False)
     quantity = Column(Integer, nullable=False)
     unit_price = Column(DECIMAL(10, 2), nullable=False)
     total_price = Column(DECIMAL(10, 2), nullable=False)
 
-    # Relationships
     service_order = relationship("ServiceOrder", back_populates="order_parts")
     part = relationship("Part", back_populates="order_parts")
 
-    def __repr__(self):
-        return f"<OrderPart(id={self.id}, part_id={self.part_id}, qty={self.quantity})>"
-
 
 class Invoice(Base):
-    """Generated invoices from completed orders"""
-    __tablename__ = 'invoices'
+    __tablename__ = "invoices"
 
-    id = Column(Integer, primary_key=True, index=True)
-    invoice_number = Column(String(20), unique=True, nullable=False)
-    service_order_id = Column(Integer, ForeignKey('service_orders.id'), nullable=True)
-    customer_id = Column(Integer, ForeignKey('customers.id'), nullable=True)
+    id = Column(Integer, primary_key=True)
+    invoice_number = Column(String(30), unique=True, nullable=False)
+    service_order_id = Column(Integer, ForeignKey("service_orders.id"))
+    customer_id = Column(Integer, ForeignKey("customers.id"))
     subtotal = Column(DECIMAL(12, 2), nullable=False)
-    tax_rate = Column(DECIMAL(5, 2), default=0)
+    tax_rate = Column(DECIMAL(5, 4), default=0)  # 0.1800 = 18%
     tax_amount = Column(DECIMAL(12, 2), default=0)
     discount_amount = Column(DECIMAL(12, 2), default=0)
     total_amount = Column(DECIMAL(12, 2), nullable=False)
-    status = Column(String(20), default='unpaid')
-    notes = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    due_date = Column(Date, nullable=True)
+    status = Column(String(20), default=InvoiceStatus.UNPAID, nullable=False)
+    notes = Column(Text)
+    created_at = Column(DateTime, default=utcnow)
+    due_date = Column(Date)
 
-    # Relationships
     service_order = relationship("ServiceOrder", back_populates="invoice")
     customer = relationship("Customer", back_populates="invoices")
     payments = relationship("Payment", back_populates="invoice", cascade="all, delete-orphan")
 
-    def __repr__(self):
-        return f"<Invoice(id={self.id}, invoice_number='{self.invoice_number}', status='{self.status}')>"
+    @property
+    def amount_paid(self) -> Decimal:
+        return sum((money(p.amount) for p in self.payments), ZERO)
 
     @property
-    def amount_paid(self):
-        """Calculate total amount paid using Decimal for precision"""
-        from decimal import Decimal
-        if not self.payments:
-            return Decimal('0.00')
-        return sum(Decimal(str(payment.amount)) for payment in self.payments)
+    def balance_due(self) -> Decimal:
+        """What the customer still owes (never negative)."""
+        return max(money(self.total_amount) - self.amount_paid, ZERO)
 
     @property
-    def balance_due(self):
-        """Calculate remaining balance using Decimal for precision. Returns 0 if overpaid."""
-        from decimal import Decimal
-        balance = Decimal(str(self.total_amount)) - self.amount_paid
-        return max(balance, Decimal('0.00'))
-    
-    @property
-    def overpaid_amount(self):
-        """Calculate overpaid amount (tips/extra payment). Returns 0 if not overpaid."""
-        from decimal import Decimal
-        balance = Decimal(str(self.total_amount)) - self.amount_paid
-        return abs(min(balance, Decimal('0.00')))
-    
-    def update_status(self):
-        """
-        Automatically update invoice status based on balance.
-        Call this after any payment or invoice modification.
-        """
-        from decimal import Decimal
-        
-        if self.status == 'cancelled':
-            return  # Don't change cancelled invoices
-        
-        balance = self.balance_due.quantize(Decimal('0.01'))
-        total_paid = self.amount_paid.quantize(Decimal('0.01'))
-        
-        if balance <= Decimal('0'):
-            self.status = 'paid'
-        elif total_paid > Decimal('0'):
-            self.status = 'partial'
+    def overpaid_amount(self) -> Decimal:
+        """Money paid beyond the total (e.g. a tip)."""
+        return max(self.amount_paid - money(self.total_amount), ZERO)
+
+    def update_status(self) -> None:
+        """Derive unpaid/partial/paid from payments. Call after any payment or total change."""
+        if self.status == InvoiceStatus.CANCELLED:
+            return
+        if self.balance_due == ZERO:
+            self.status = InvoiceStatus.PAID
+        elif self.amount_paid > ZERO:
+            self.status = InvoiceStatus.PARTIAL
         else:
-            self.status = 'unpaid'
+            self.status = InvoiceStatus.UNPAID
+
+    def __repr__(self):
+        return f"<Invoice {self.invoice_number} {self.status}>"
 
 
 class Payment(Base):
-    """Payment records with partial payment support"""
-    __tablename__ = 'payments'
+    __tablename__ = "payments"
 
-    id = Column(Integer, primary_key=True, index=True)
-    invoice_id = Column(Integer, ForeignKey('invoices.id'), nullable=False)
+    id = Column(Integer, primary_key=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False)
     amount = Column(DECIMAL(12, 2), nullable=False)
     payment_method = Column(String(20), nullable=False)
-    reference = Column(String(100), nullable=True)
-    notes = Column(Text, nullable=True)
-    paid_at = Column(DateTime, default=datetime.utcnow)
-    received_by = Column(Integer, ForeignKey('users.id'), nullable=True)
+    reference = Column(String(100))
+    notes = Column(Text)
+    paid_at = Column(DateTime, default=utcnow)
+    received_by = Column(Integer, ForeignKey("users.id"))
 
-    # Relationships
     invoice = relationship("Invoice", back_populates="payments")
     receiver = relationship("User", back_populates="payments_received")
-
-    def __repr__(self):
-        return f"<Payment(id={self.id}, amount={self.amount}, method='{self.payment_method}')>"

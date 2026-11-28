@@ -30,3 +30,6 @@ Thumbs.db
 # Generated outputs
 *.pdf
 autosure_report_*.pdf
+
+# Local SQLite database
+autosure.db

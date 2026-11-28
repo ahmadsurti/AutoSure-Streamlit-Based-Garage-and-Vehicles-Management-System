@@ -1,171 +1,157 @@
-"""
-Customer Service
-Handles customer-related business logic
-"""
+"""Customers."""
 
-from datetime import datetime
-from typing import Optional, List, Tuple
-from sqlalchemy.orm import Session
+from datetime import timedelta
+
 from sqlalchemy import or_
+from sqlalchemy.orm import Session
 
-from database.models import Customer
+from database.models import ZERO, Customer, CustomerType, money, utcnow
+from utils.validators import validate_email, validate_phone
+
+_EDITABLE = ("name", "phone", "email", "address", "customer_type", "notes")
 
 
 class CustomerService:
-    """Service class for customer operations"""
-    
     def __init__(self, db: Session):
         self.db = db
-    
-    def get_all(self, skip: int = 0, limit: int = 100) -> List[Customer]:
-        """Get all customers with pagination"""
-        return self.db.query(Customer).order_by(
-            Customer.created_at.desc()
-        ).offset(skip).limit(limit).all()
-    
-    def get_by_id(self, customer_id: int) -> Optional[Customer]:
-        """Get a customer by ID"""
-        return self.db.query(Customer).filter(Customer.id == customer_id).first()
-    
-    def search(self, query: str) -> List[Customer]:
-        """Search customers by name, phone, or email"""
-        search_term = f"%{query}%"
-        return self.db.query(Customer).filter(
-            or_(
-                Customer.name.ilike(search_term),
-                Customer.phone.ilike(search_term),
-                Customer.email.ilike(search_term)
-            )
-        ).order_by(Customer.name).all()
-    
-    def quick_customer_search(self, query: str) -> List[Customer]:
-        """Quick search for customers (for POS)"""
-        if not query:
-            return self.get_all(limit=20)
-        return self.search(query)
-    
-    def create(self, name: str, phone: str = None, email: str = None,
-               address: str = None, customer_type: str = 'standard',
-               notes: str = None) -> Tuple[Optional[Customer], str]:
-        """
-        Create a new customer.
-        Returns (customer, message) tuple.
-        """
-        # Validate required fields
-        if not name or not name.strip():
-            return None, "Customer name is required"
-        
-        # Check for duplicate email
-        if email:
-            existing = self.db.query(Customer).filter(
-                Customer.email == email.strip()
-            ).first()
-            if existing:
-                return None, "A customer with this email already exists"
-        
-        # Validate customer type
-        valid_types = ['standard', 'business', 'premium']
-        if customer_type not in valid_types:
-            customer_type = 'standard'
-        
-        # Create customer
-        customer = Customer(
-            name=name.strip(),
-            phone=phone.strip() if phone else None,
-            email=email.strip() if email else None,
-            address=address.strip() if address else None,
-            customer_type=customer_type,
-            notes=notes.strip() if notes else None
+
+    # ── Queries ──────────────────────────────────────────────────────────────
+
+    def get_all(self, skip: int = 0, limit: int = 100) -> list[Customer]:
+        return (
+            self.db.query(Customer)
+            .order_by(Customer.created_at.desc())
+            .offset(skip)
+            .limit(limit)
+            .all()
         )
-        
-        self.db.add(customer)
-        self.db.commit()
-        self.db.refresh(customer)
-        
-        return customer, "Customer created successfully"
-    
-    def update(self, customer_id: int, **kwargs) -> Tuple[Optional[Customer], str]:
-        """
-        Update customer information.
-        Returns (customer, message) tuple.
-        """
-        customer = self.get_by_id(customer_id)
-        if not customer:
-            return None, "Customer not found"
-        
-        # Update allowed fields
-        allowed_fields = ['name', 'phone', 'email', 'address', 'customer_type', 'notes']
-        for key, value in kwargs.items():
-            if key in allowed_fields and value is not None:
-                if isinstance(value, str):
-                    value = value.strip()
-                setattr(customer, key, value)
-        
-        customer.updated_at = datetime.utcnow()
-        self.db.commit()
-        self.db.refresh(customer)
-        
-        return customer, "Customer updated successfully"
-    
-    def delete(self, customer_id: int) -> Tuple[bool, str]:
-        """
-        Delete a customer.
-        Returns (success, message) tuple.
-        """
-        customer = self.get_by_id(customer_id)
-        if not customer:
-            return False, "Customer not found"
-        
-        # Check for related records
-        if customer.vehicles:
-            return False, "Cannot delete customer with associated vehicles"
-        
-        if customer.service_orders:
-            return False, "Cannot delete customer with service history"
-        
-        self.db.delete(customer)
-        self.db.commit()
-        
-        return True, "Customer deleted successfully"
-    
-    def get_by_type(self, customer_type: str) -> List[Customer]:
-        """Get customers by type"""
-        return self.db.query(Customer).filter(
-            Customer.customer_type == customer_type
-        ).order_by(Customer.name).all()
-    
+
+    def get_by_id(self, customer_id: int) -> Customer | None:
+        return self.db.get(Customer, customer_id)
+
+    def search(self, query: str) -> list[Customer]:
+        term = f"%{query.strip()}%"
+        return (
+            self.db.query(Customer)
+            .filter(
+                or_(
+                    Customer.name.ilike(term),
+                    Customer.phone.ilike(term),
+                    Customer.email.ilike(term),
+                )
+            )
+            .order_by(Customer.name)
+            .all()
+        )
+
+    def get_by_type(self, customer_type: str) -> list[Customer]:
+        return (
+            self.db.query(Customer)
+            .filter(Customer.customer_type == customer_type)
+            .order_by(Customer.name)
+            .all()
+        )
+
+    def get_recent(self, limit: int = 10) -> list[Customer]:
+        return self.db.query(Customer).order_by(Customer.created_at.desc()).limit(limit).all()
+
+    def get_count(self) -> int:
+        return self.db.query(Customer).count()
+
+    def count_new_since(self, days: int) -> int:
+        since = utcnow() - timedelta(days=days)
+        return self.db.query(Customer).filter(Customer.created_at >= since).count()
+
     def get_service_history(self, customer_id: int) -> dict:
-        """Get customer's service history summary"""
+        """Lifetime summary: orders, amount billed, amount paid, balance."""
         customer = self.get_by_id(customer_id)
         if not customer:
             return {}
-        
-        orders = customer.service_orders
-        invoices = customer.invoices
-        
-        total_orders = len(orders)
-        total_spent = sum(order.total_amount or 0 for order in orders)
-        total_paid = sum(
-            sum(p.amount for p in invoice.payments) 
-            for invoice in invoices
-        )
-        
+        invoices = [i for i in customer.invoices if i.status != "cancelled"]
+        billed = sum((money(i.total_amount) for i in invoices), ZERO)
+        paid = sum((i.amount_paid for i in invoices), ZERO)
         return {
-            'customer': customer,
-            'total_orders': total_orders,
-            'total_spent': total_spent,
-            'total_paid': total_paid,
-            'balance': total_spent - total_paid,
-            'orders': orders,
-            'invoices': invoices
+            "customer": customer,
+            "total_orders": len(customer.service_orders),
+            "total_spent": billed,
+            "total_paid": paid,
+            "balance": max(billed - paid, ZERO),
+            "orders": customer.service_orders,
+            "invoices": customer.invoices,
         }
-    
-    def get_count(self) -> int:
-        """Get total customer count"""
-        return self.db.query(Customer).count()
-    
-    def get_recent(self, limit: int = 10) -> List[Customer]:
-        """Get recently added customers"""
-        return self.db.query(Customer).order_by(
-            Customer.created_at.desc()
-        ).limit(limit).all()
+
+    # ── Commands ─────────────────────────────────────────────────────────────
+
+    def create(
+        self,
+        name: str,
+        phone: str | None = None,
+        email: str | None = None,
+        address: str | None = None,
+        customer_type: str = CustomerType.REGULAR,
+        notes: str | None = None,
+    ) -> tuple[Customer | None, str]:
+        data = {
+            "name": name,
+            "phone": phone,
+            "email": email,
+            "address": address,
+            "customer_type": customer_type,
+            "notes": notes,
+        }
+        data, error = self._clean(data)
+        if error:
+            return None, error
+        customer = Customer(**data)
+        self.db.add(customer)
+        self.db.commit()
+        return customer, f"Customer '{customer.name}' created"
+
+    def update(self, customer_id: int, **changes) -> tuple[Customer | None, str]:
+        customer = self.get_by_id(customer_id)
+        if not customer:
+            return None, "Customer not found"
+        current = {field: getattr(customer, field) for field in _EDITABLE}
+        current.update({k: v for k, v in changes.items() if k in _EDITABLE})
+        data, error = self._clean(current, exclude_id=customer_id)
+        if error:
+            return None, error
+        for field, value in data.items():
+            setattr(customer, field, value)
+        self.db.commit()
+        return customer, "Customer updated"
+
+    def delete(self, customer_id: int) -> tuple[bool, str]:
+        customer = self.get_by_id(customer_id)
+        if not customer:
+            return False, "Customer not found"
+        if customer.vehicles:
+            return False, "Cannot delete a customer who has vehicles"
+        if customer.service_orders:
+            return False, "Cannot delete a customer with service history"
+        self.db.delete(customer)
+        self.db.commit()
+        return True, "Customer deleted"
+
+    def _clean(self, data: dict, exclude_id: int | None = None) -> tuple[dict, str | None]:
+        """Trim strings, validate, and check for a duplicate email."""
+        data = {k: (v.strip() or None) if isinstance(v, str) else v for k, v in data.items()}
+        if not data.get("name"):
+            return data, "Customer name is required"
+        if data.get("customer_type") not in set(CustomerType):
+            return data, f"Customer type must be one of: {', '.join(CustomerType)}"
+        if data.get("phone"):
+            ok, msg = validate_phone(data["phone"])
+            if not ok:
+                return data, msg
+        if data.get("email"):
+            data["email"] = data["email"].lower()
+            ok, msg = validate_email(data["email"])
+            if not ok:
+                return data, msg
+            duplicate = self.db.query(Customer).filter(Customer.email == data["email"])
+            if exclude_id:
+                duplicate = duplicate.filter(Customer.id != exclude_id)
+            if duplicate.first():
+                return data, "A customer with this email already exists"
+        return data, None

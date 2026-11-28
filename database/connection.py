@@ -1,45 +1,57 @@
-"""PostgreSQL connection via SQLAlchemy."""
+"""Database engine and sessions. Works with SQLite (default) and PostgreSQL."""
 
-from sqlalchemy import create_engine, text
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, scoped_session
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 import config
 
-engine = create_engine(
-    config.app_config.DATABASE_URL,
-    pool_size=10,
-    max_overflow=20,
-    pool_pre_ping=True,
-    echo=False,
-)
 
-SessionLocal = scoped_session(sessionmaker(autocommit=False, autoflush=False, bind=engine))
-Base = declarative_base()
+class Base(DeclarativeBase):
+    pass
 
 
-def get_db():
+def make_engine(url: str) -> Engine:
+    if url.startswith("sqlite"):
+        # Streamlit reruns scripts on different threads; SQLite needs this to share a file.
+        eng = create_engine(url, connect_args={"check_same_thread": False})
+
+        @event.listens_for(eng, "connect")
+        def _enable_foreign_keys(dbapi_conn, _record):
+            dbapi_conn.execute("PRAGMA foreign_keys=ON")  # SQLite ignores FKs by default
+
+        return eng
+    return create_engine(url, pool_size=10, max_overflow=20, pool_pre_ping=True)
+
+
+engine = make_engine(config.app_config.DATABASE_URL)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+@contextmanager
+def get_session() -> Iterator[Session]:
+    """`with get_session() as db:` gives a session that always closes, and rolls back on error."""
     db = SessionLocal()
     try:
         yield db
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
 
-def init_db():
-    Base.metadata.create_all(bind=engine)
-    print("Database tables created successfully!")
-
-
-def test_connection():
+def test_connection() -> tuple[bool, str]:
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         return True, "Database connection successful!"
-    except Exception as e:
-        return False, f"Database connection failed: {str(e)}"
+    except Exception as exc:
+        return False, f"Database connection failed: {exc}"
 
 
 if __name__ == "__main__":
-    ok, message = test_connection()
-    print(message)
+    print(test_connection()[1])

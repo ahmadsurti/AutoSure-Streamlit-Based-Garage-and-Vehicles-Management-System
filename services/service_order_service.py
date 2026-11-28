@@ -1,318 +1,278 @@
-"""
-Service Order Service
-Handles service order-related business logic
-"""
+"""Work orders: creation, the status workflow, labour lines and parts (with stock)."""
 
-from datetime import datetime, date
-from typing import Optional, List, Tuple, Dict
-from decimal import Decimal, ROUND_HALF_UP
+from datetime import date, timedelta
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from sqlalchemy import and_, select
 
-from database.models import ServiceOrder, ServiceItem, OrderPart, Part
-from utils.auto_generator import AutoGenerator
+import config
+from database.models import (
+    ZERO,
+    OrderPart,
+    OrderStatus,
+    Part,
+    Role,
+    ServiceItem,
+    ServiceOrder,
+    ServiceType,
+    money,
+    utcnow,
+)
+from services.numbering import next_document_number
+from services.permissions import has_permission
+
+S = OrderStatus
+
+# The status workflow. "invoiced" is only reached by creating an invoice
+# (InvoiceService), and only left by cancelling that invoice.
+ALLOWED_TRANSITIONS: dict[str, set[str]] = {
+    S.PENDING: {S.IN_PROGRESS, S.WAITING_PARTS, S.CANCELLED},
+    S.IN_PROGRESS: {S.WAITING_PARTS, S.COMPLETED, S.CANCELLED},
+    S.WAITING_PARTS: {S.IN_PROGRESS, S.CANCELLED},
+    S.COMPLETED: {S.IN_PROGRESS},  # reopen if more work is needed
+    S.INVOICED: set(),
+    S.CANCELLED: {S.PENDING},  # reopen a cancelled order
+}
+
+ACTIVE_STATUSES = (S.PENDING, S.IN_PROGRESS, S.WAITING_PARTS)
+EDITABLE_STATUSES = ACTIVE_STATUSES  # labour and parts can only change while work is open
+_NUMBER_RETRIES = 3
 
 
 class ServiceOrderService:
-    """Service class for service order operations"""
-    
-    STATUS_FLOW = ['pending', 'in_progress', 'waiting_parts', 'completed', 'invoiced', 'cancelled']
-    
+    STATUS_FLOW = list(S)  # every status, in workflow order (for filters and display)
+
     def __init__(self, db: Session):
         self.db = db
-        self.auto_generator = AutoGenerator(db)
-    
-    def generate_order_number(self) -> str:
-        """Generate a unique order number using AutoGenerator"""
-        return self.auto_generator.ensure_unique_order_number()
-    
-    def get_all(self, skip: int = 0, limit: int = 100, 
-                status: str = None) -> List[ServiceOrder]:
-        """Get all service orders with optional filtering"""
+
+    # ── Queries ──────────────────────────────────────────────────────────────
+
+    def get_all(self, skip: int = 0, limit: int = 100, status: str | None = None):
         query = self.db.query(ServiceOrder)
-        
         if status:
             query = query.filter(ServiceOrder.status == status)
-        
-        return query.order_by(
-            ServiceOrder.created_at.desc()
-        ).offset(skip).limit(limit).all()
-    
-    def get_by_id(self, order_id: int) -> Optional[ServiceOrder]:
-        """Get a service order by ID"""
-        return self.db.query(ServiceOrder).filter(ServiceOrder.id == order_id).first()
-    
-    def get_by_number(self, order_number: str) -> Optional[ServiceOrder]:
-        """Get a service order by order number"""
-        return self.db.query(ServiceOrder).filter(
-            ServiceOrder.order_number == order_number
-        ).first()
-    
-    def get_by_customer(self, customer_id: int) -> List[ServiceOrder]:
-        """Get all orders for a customer"""
-        return self.db.query(ServiceOrder).filter(
-            ServiceOrder.customer_id == customer_id
-        ).order_by(ServiceOrder.created_at.desc()).all()
-    
-    def get_by_vehicle(self, vehicle_id: int) -> List[ServiceOrder]:
-        """Get all orders for a vehicle"""
-        return self.db.query(ServiceOrder).filter(
-            ServiceOrder.vehicle_id == vehicle_id
-        ).order_by(ServiceOrder.created_at.desc()).all()
-    
-    def get_by_technician(self, technician_id: int, 
-                          active_only: bool = True) -> List[ServiceOrder]:
-        """Get orders assigned to a technician"""
-        query = self.db.query(ServiceOrder).filter(
-            ServiceOrder.technician_id == technician_id
+        return query.order_by(ServiceOrder.created_at.desc()).offset(skip).limit(limit).all()
+
+    def get_by_id(self, order_id: int) -> ServiceOrder | None:
+        return self.db.get(ServiceOrder, order_id)
+
+    def get_by_number(self, order_number: str) -> ServiceOrder | None:
+        return (
+            self.db.query(ServiceOrder)
+            .filter(ServiceOrder.order_number == order_number.strip().upper())
+            .first()
         )
-        
-        if active_only:
-            query = query.filter(
-                ServiceOrder.status.in_(['pending', 'in_progress', 'waiting_parts'])
+
+    def get_by_customer(self, customer_id: int) -> list[ServiceOrder]:
+        return (
+            self.db.query(ServiceOrder)
+            .filter(ServiceOrder.customer_id == customer_id)
+            .order_by(ServiceOrder.created_at.desc())
+            .all()
+        )
+
+    def get_by_technician(self, technician_id: int) -> list[ServiceOrder]:
+        return (
+            self.db.query(ServiceOrder)
+            .filter(ServiceOrder.technician_id == technician_id)
+            .order_by(ServiceOrder.created_at.desc())
+            .all()
+        )
+
+    def allowed_next_statuses(self, order: ServiceOrder) -> list[str]:
+        return [s for s in self.STATUS_FLOW if s in ALLOWED_TRANSITIONS.get(order.status, set())]
+
+    # ── Commands ─────────────────────────────────────────────────────────────
+
+    def create(
+        self,
+        customer_id: int,
+        vehicle_id: int,
+        service_type_ids: list[int] | None = None,
+        complaint: str | None = None,
+        technician_id: int | None = None,
+        estimated_completion: date | None = None,
+        notes: str | None = None,
+    ) -> tuple[ServiceOrder | None, str]:
+        """Create an order and its labour lines in one transaction."""
+        service_types = []
+        if service_type_ids:
+            service_types = (
+                self.db.query(ServiceType).filter(ServiceType.id.in_(service_type_ids)).all()
             )
-        
-        return query.order_by(ServiceOrder.created_at.desc()).all()
-    
-    def create(self, customer_id: int, vehicle_id: int,
-               complaint: str = None, technician_id: int = None,
-               estimated_completion: date = None, notes: str = None
-               ) -> Tuple[Optional[ServiceOrder], str]:
-        """
-        Create a new service order.
-        Returns (order, message) tuple.
-        """
-        order = ServiceOrder(
-            order_number=self.generate_order_number(),
-            customer_id=customer_id,
-            vehicle_id=vehicle_id,
-            technician_id=technician_id,
-            complaint=complaint.strip() if complaint else None,
-            estimated_completion=estimated_completion,
-            notes=notes.strip() if notes else None,
-            status='pending'
-        )
-        
-        self.db.add(order)
-        self.db.commit()
-        self.db.refresh(order)
-        
-        return order, "Service order created successfully"
-    
-    def update_status(self, order_id: int, new_status: str,
-                      diagnosis: str = None) -> Tuple[Optional[ServiceOrder], str]:
-        """
-        Update service order status.
-        Returns (order, message) tuple.
-        """
-        order = self.get_by_id(order_id)
-        if not order:
-            return None, "Service order not found"
-        
-        if new_status not in self.STATUS_FLOW:
-            return None, f"Invalid status. Valid options: {', '.join(self.STATUS_FLOW)}"
-        
-        order.status = new_status
-        
-        if diagnosis:
-            order.diagnosis = diagnosis.strip()
-        
-        if new_status == 'completed':
-            order.completed_at = datetime.utcnow()
-            # Calculate final totals
+            if len(service_types) != len(set(service_type_ids)):
+                return None, "One or more selected services no longer exist"
+
+        for _ in range(_NUMBER_RETRIES):
+            order = ServiceOrder(
+                order_number=next_document_number(
+                    self.db, ServiceOrder.order_number, config.app_config.ORDER_PREFIX
+                ),
+                customer_id=customer_id,
+                vehicle_id=vehicle_id,
+                technician_id=technician_id,
+                complaint=(complaint or "").strip() or None,
+                estimated_completion=estimated_completion,
+                notes=(notes or "").strip() or None,
+                status=S.PENDING,
+            )
+            for st in service_types:
+                order.service_items.append(_labour_line(st))
             order.calculate_totals()
-        
-        self.db.commit()
-        self.db.refresh(order)
-        
-        return order, f"Status updated to '{new_status}'"
-    
-    def assign_technician(self, order_id: int, 
-                          technician_id: int) -> Tuple[Optional[ServiceOrder], str]:
-        """Assign a technician to an order"""
+            self.db.add(order)
+            try:
+                self.db.commit()
+                return order, f"Work order {order.order_number} created"
+            except IntegrityError:  # someone took this number a moment ago; try the next one
+                self.db.rollback()
+        return None, "Could not allocate an order number. Please try again."
+
+    def update_status(
+        self,
+        order_id: int,
+        new_status: str,
+        diagnosis: str | None = None,
+        actor: dict | None = None,
+    ) -> tuple[ServiceOrder | None, str]:
+        """Move an order along the workflow. `actor` is the logged-in user dict."""
         order = self.get_by_id(order_id)
         if not order:
-            return None, "Service order not found"
-        
-        order.technician_id = technician_id
-        self.db.commit()
-        self.db.refresh(order)
-        
-        return order, "Technician assigned successfully"
-    
-    def add_service_item(self, order_id: int, service_type_id: int,
-                         labor_hours: float = None, labor_rate: float = None,
-                         description: str = None) -> Tuple[Optional[ServiceItem], str]:
-        """Add a service item to an order"""
-        order = self.get_by_id(order_id)
-        if not order:
-            return None, "Service order not found"
-        
-        # Calculate labor cost
-        labor_cost = None
-        if labor_hours and labor_rate:
-            labor_cost = labor_hours * labor_rate
-        
-        item = ServiceItem(
-            service_order_id=order_id,
-            service_type_id=service_type_id,
-            description=description,
-            labor_hours=labor_hours,
-            labor_rate=labor_rate,
-            labor_cost=labor_cost,
-            status='pending'
-        )
-        
-        self.db.add(item)
-        self.db.commit()
-        self.db.refresh(item)
-        
-        # Update order totals
+            return None, "Work order not found"
+        if denied := _check_can_update(order, actor):
+            return None, denied
+        if actor and actor.get("role") == Role.TECHNICIAN and new_status == S.CANCELLED:
+            return None, "Technicians cannot cancel work orders"
+
+        if new_status != order.status:
+            if new_status not in ALLOWED_TRANSITIONS.get(order.status, set()):
+                allowed = ", ".join(self.allowed_next_statuses(order)) or "none"
+                return (
+                    None,
+                    f"Cannot move from '{order.status}' to '{new_status}'. Allowed: {allowed}",
+                )
+            order.status = new_status
+            order.completed_at = utcnow() if new_status == S.COMPLETED else None
+
+        if diagnosis is not None:
+            order.diagnosis = diagnosis.strip() or None
         order.calculate_totals()
         self.db.commit()
-        
-        return item, "Service item added successfully"
-    
-    def add_part(self, order_id: int, part_id: int, 
-                 quantity: int = 1) -> Tuple[Optional[OrderPart], str]:
-        """Add a part to an order with atomic stock deduction"""
+        return order, f"Status is now '{order.status}'"
+
+    def add_part(
+        self, order_id: int, part_id: int, quantity: int = 1, actor: dict | None = None
+    ) -> tuple[OrderPart | None, str]:
+        """Add a part to an open order and take it out of stock."""
+        if quantity < 1:
+            return None, "Quantity must be at least 1"
         order = self.get_by_id(order_id)
         if not order:
-            return None, "Service order not found"
-        
-        # ATOMIC: Lock the part row before checking/updating stock
-        stmt = select(Part).where(Part.id == part_id).with_for_update()
-        part = self.db.execute(stmt).scalar_one_or_none()
-        
-        if not part:
+            return None, "Work order not found"
+        if denied := _check_can_update(order, actor):
+            return None, denied
+        if order.status not in EDITABLE_STATUSES:
+            return None, f"Parts can't be changed on a '{order.status}' order"
+
+        # Lock the part row so two people can't sell the last unit at the same time.
+        part = self.db.execute(
+            select(Part).where(Part.id == part_id).with_for_update()
+        ).scalar_one_or_none()
+        if not part or not part.is_active:
             return None, "Part not found"
-        
         if part.stock_quantity < quantity:
             return None, f"Insufficient stock. Available: {part.stock_quantity}"
-        
-        # Calculate prices using Decimal
-        unit_price = Decimal(str(part.selling_price))
-        total_price = (unit_price * Decimal(str(quantity))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        
-        # Create order part
-        order_part = OrderPart(
-            service_order_id=order_id,
-            part_id=part_id,
+
+        unit_price = money(part.selling_price)
+        line = OrderPart(
+            service_order_id=order.id,
+            part_id=part.id,
             quantity=quantity,
             unit_price=unit_price,
-            total_price=total_price
+            total_price=unit_price * quantity,
         )
-        
-        # Deduct from inventory (row is locked, safe to update)
+        order.order_parts.append(line)
         part.stock_quantity -= quantity
-        
-        self.db.add(order_part)
-        self.db.commit()
-        self.db.refresh(order_part)
-        
-        # Update order totals
         order.calculate_totals()
         self.db.commit()
-        
-        return order_part, "Part added to order successfully"
-    
-    def remove_part(self, order_part_id: int) -> Tuple[bool, str]:
-        """Remove a part from an order and return to inventory"""
-        order_part = self.db.query(OrderPart).filter(
-            OrderPart.id == order_part_id
-        ).first()
-        
-        if not order_part:
-            return False, "Order part not found"
-        
-        # Return to inventory
-        part = order_part.part
-        part.stock_quantity += order_part.quantity
-        
-        # Get order for recalculation
-        order = order_part.service_order
-        
-        self.db.delete(order_part)
-        self.db.commit()
-        
-        # Recalculate totals
+        return line, f"Added {quantity} × {part.name}"
+
+    def remove_part(self, order_part_id: int, actor: dict | None = None) -> tuple[bool, str]:
+        """Remove a part line from an open order and put it back in stock."""
+        line = self.db.get(OrderPart, order_part_id)
+        if not line:
+            return False, "Part line not found"
+        order = line.service_order
+        if denied := _check_can_update(order, actor):
+            return False, denied
+        if order.status not in EDITABLE_STATUSES:
+            return False, f"Parts can't be changed on a '{order.status}' order"
+
+        line.part.stock_quantity += line.quantity
+        order.order_parts.remove(line)
         order.calculate_totals()
         self.db.commit()
-        
-        return True, "Part removed and returned to inventory"
-    
-    def update_order(self, order_id: int, **kwargs) -> Tuple[Optional[ServiceOrder], str]:
-        """Update order details"""
+        return True, f"Removed {line.part.name}; {line.quantity} returned to stock"
+
+    def delete(self, order_id: int) -> tuple[bool, str]:
+        """Delete a pending or cancelled order, returning its parts to stock."""
         order = self.get_by_id(order_id)
         if not order:
-            return None, "Service order not found"
-        
-        allowed_fields = ['complaint', 'diagnosis', 'notes', 'estimated_completion',
-                          'technician_id']
-        
-        for key, value in kwargs.items():
-            if key in allowed_fields:
-                setattr(order, key, value)
-        
-        self.db.commit()
-        self.db.refresh(order)
-        
-        return order, "Order updated successfully"
-    
-    def delete(self, order_id: int) -> Tuple[bool, str]:
-        """Delete a service order (only if pending)"""
-        order = self.get_by_id(order_id)
-        if not order:
-            return False, "Service order not found"
-        
-        if order.status not in ['pending', 'cancelled']:
-            return False, "Cannot delete orders that are in progress or completed"
-        
-        # Return parts to inventory
-        for order_part in order.order_parts:
-            order_part.part.stock_quantity += order_part.quantity
-        
+            return False, "Work order not found"
+        if order.status not in (S.PENDING, S.CANCELLED):
+            return False, "Only pending or cancelled orders can be deleted"
+        for line in order.order_parts:
+            line.part.stock_quantity += line.quantity
         self.db.delete(order)
         self.db.commit()
-        
-        return True, "Service order deleted successfully"
-    
-    def get_statistics(self, days: int = 30) -> Dict:
-        """Get order statistics for dashboard"""
-        from datetime import timedelta
-        
-        start_date = datetime.utcnow() - timedelta(days=days)
-        
-        orders = self.db.query(ServiceOrder).filter(
-            ServiceOrder.created_at >= start_date
-        ).all()
-        
-        status_counts = {}
-        for status in self.STATUS_FLOW:
-            status_counts[status] = len([o for o in orders if o.status == status])
-        
-        total_revenue = sum(
-            o.total_amount or 0 for o in orders 
-            if o.status in ['completed', 'invoiced']
-        )
-        
+        return True, "Work order deleted"
+
+    # ── Stats ────────────────────────────────────────────────────────────────
+
+    def get_statistics(self, days: int = 30) -> dict:
+        since = utcnow() - timedelta(days=days)
+        orders = self.db.query(ServiceOrder).filter(ServiceOrder.created_at >= since).all()
+        billable = [o for o in orders if o.status in (S.COMPLETED, S.INVOICED)]
+        revenue = sum((money(o.total_amount) for o in billable), ZERO)
         return {
-            'total_orders': len(orders),
-            'status_breakdown': status_counts,
-            'total_revenue': total_revenue,
-            'average_order_value': total_revenue / len(orders) if orders else 0,
-            'period_days': days
+            "total_orders": len(orders),
+            "status_breakdown": {s.value: sum(o.status == s for o in orders) for s in S},
+            "total_revenue": revenue,
+            "average_order_value": revenue / len(billable) if billable else ZERO,
+            "period_days": days,
         }
-    
-    def get_count(self, status: str = None) -> int:
-        """Get order count"""
+
+    def get_count(self, status: str | None = None) -> int:
         query = self.db.query(ServiceOrder)
         if status:
             query = query.filter(ServiceOrder.status == status)
         return query.count()
-    
+
     def get_active_count(self) -> int:
-        """Get count of active orders"""
-        return self.db.query(ServiceOrder).filter(
-            ServiceOrder.status.in_(['pending', 'in_progress', 'waiting_parts'])
-        ).count()
+        return self.db.query(ServiceOrder).filter(ServiceOrder.status.in_(ACTIVE_STATUSES)).count()
+
+
+def _labour_line(service_type: ServiceType) -> ServiceItem:
+    """A labour line priced from the service catalog."""
+    hours = Decimal(str(service_type.standard_hours or 0))
+    price = money(service_type.base_price)
+    return ServiceItem(
+        service_type=service_type,
+        description=service_type.name,
+        labor_hours=hours,
+        labor_rate=money(price / hours) if hours > 0 else price,
+        labor_cost=price,
+        status="pending",
+    )
+
+
+def _check_can_update(order: ServiceOrder, actor: dict | None) -> str | None:
+    """None if `actor` may change this order, otherwise the reason they can't."""
+    if actor is None or has_permission(actor.get("role"), "orders"):
+        return None
+    if has_permission(actor.get("role"), "update_own_orders"):
+        if order.technician_id and order.technician_id == actor.get("technician_id"):
+            return None
+        return "You can only update work orders assigned to you"
+    return "You don't have permission to change work orders"
