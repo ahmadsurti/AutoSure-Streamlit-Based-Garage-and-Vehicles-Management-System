@@ -66,7 +66,14 @@ Constraint names follow the naming convention on `Base.metadata`, so migrations 
 them on PostgreSQL too. After changing a model, run
 `alembic revision --autogenerate -m "..."`, review the file, and commit it with the model change.
 `tests/test_migrations.py` checks that upgrading an empty database produces exactly the models'
-schema, and that downgrade and upgrade both work.
+schema, that downgrade and upgrade both work, and that a database with linked rows upgrades intact.
+
+**SQLite specifics.** SQLite can't `ALTER` most things, so Alembic rebuilds the table (copy, drop,
+rename). That's refused if foreign keys are enforced and other rows point at the table, so
+`migrations/env.py` migrates on its own connection with foreign-key checks off. `make_engine()`
+also takes over `BEGIN` from Python's sqlite3 driver, so every transaction (schema changes
+included) is atomic: a failed migration rolls back completely instead of leaving half-applied
+tables.
 
 ## Adding a feature (example: a "Parts returned" note on orders)
 

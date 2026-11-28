@@ -3,7 +3,7 @@
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.40%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.0-red)](https://www.sqlalchemy.org/)
-[![Tests](https://img.shields.io/badge/tests-123%20passing-success)](tests/)
+[![Tests](https://img.shields.io/badge/tests-148%20passing-success)](tests/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 Workshop management for Indian garages: customers, vehicles, work orders, parts inventory,
@@ -17,6 +17,7 @@ GST invoicing with PDF export, payments and reports. Built with **Streamlit** an
 | Area | What it does |
 |---|---|
 | **Work orders** | Book a vehicle in with services from the catalogue, assign a technician, and move it through a fixed workflow (pending → in progress → completed → invoiced). Parts taken from stock are tracked on each order. |
+| **Service reminders** | Completing a work order schedules the next service (6 months or +10,000 km by default). A Reminders screen lists who is overdue or due soon, opens WhatsApp with the message already typed, and logs who contacted whom. Snooze or opt out per vehicle. |
 | **Invoices** | One click from a completed order, with GST and discount. Record cash, UPI, card or cheque payments (partial payments supported) and download a printable PDF. |
 | **Inventory** | Parts with auto-generated SKUs (`BRK-004`), stock adjustments with reasons, low-stock alerts, and stock value at cost and retail. |
 | **Customers & vehicles** | Standard, Premium and Business customers. Indian registration numbers (`GJ-01-AB-1234`) and VINs are validated, and each vehicle keeps its service history. |
@@ -63,7 +64,7 @@ streamlit run app.py          # http://localhost:8501
 |---|---|---|---|
 | Admin | admin@carservice.com | Admin@123 | Everything, including users and the audit log |
 | Manager | manager@carservice.com | Manager@123 | Everything except user admin |
-| Cashier | cashier@carservice.com | Cashier@123 | Invoices, customer lookup, work orders (read-only) |
+| Cashier | cashier@carservice.com | Cashier@123 | Invoices, service reminders, customer lookup, work orders (read-only) |
 | Technician | tech1@carservice.com … tech5 | Tech@123 | Their own work orders, stock (read-only) |
 
 ### Using PostgreSQL
@@ -88,7 +89,7 @@ database/
   models.py            ORM models and allowed values (Role, OrderStatus, …), the schema's source of truth
   audit.py             Automatic audit trail: one hook records every create/update/delete
   init_db.py           Runs migrations, then loads demo data
-migrations/            Alembic schema versions (0001 baseline, 0002 audit log, …)
+migrations/            Alembic schema versions (0001 baseline, 0002 audit log, 0003 reminders, …)
 services/              Business rules: no Streamlit here, fully unit-tested
   service_order_service.py   Work orders, status workflow, parts and stock
   invoice_service.py         Invoices, GST, discounts, payments, cancellation
@@ -96,6 +97,7 @@ services/              Business rules: no Streamlit here, fully unit-tested
   permissions.py       Who may do what (the only place roles are defined)
   numbering.py         WO-20261128-0001 / INV-… / SKU generation
   auth_service.py      Login, bcrypt password hashing, password policy
+  reminder_service.py  Next-service scheduling, who is due, WhatsApp links, reminder log
   user_service.py      Staff accounts, with guard rails (always one active admin)
   audit_service.py     Searching the audit trail
   invoice_pdf.py       Printable invoice PDF
@@ -123,6 +125,8 @@ All settings are optional; see [`.env.example`](.env.example).
 | `TAX_RATE` / `TAX_NAME` | `0.18` / `GST` | Default tax on invoices |
 | `INVOICE_PREFIX` / `ORDER_PREFIX` | `INV` / `WO` | Document number prefixes |
 | `PAYMENT_TERMS_DAYS` | `30` | Invoice due date |
+| `SERVICE_INTERVAL_MONTHS` / `SERVICE_INTERVAL_KM` | `6` / `10000` | Default gap to the next service |
+| `REMINDER_WINDOW_DAYS` | `7` | How far ahead "due soon" looks |
 | `SESSION_TIMEOUT_MINUTES` | `60` | Idle time before logging out |
 | `LOW_STOCK_THRESHOLD` | `10` | Default reorder level for new parts |
 
@@ -131,7 +135,7 @@ All settings are optional; see [`.env.example`](.env.example).
 ## Development
 
 ```bash
-python -m pytest            # 123 tests, about half a minute, no database server needed
+python -m pytest            # 148 tests, about half a minute, no database server needed
 ruff check . && ruff format .
 ```
 
