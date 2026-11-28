@@ -23,17 +23,27 @@ class Base(DeclarativeBase):
     )
 
 
-def make_engine(url: str) -> Engine:
-    if url.startswith("sqlite"):
-        # Streamlit reruns scripts on different threads; SQLite needs this to share a file.
-        eng = create_engine(url, connect_args={"check_same_thread": False})
+def make_engine(url: str, foreign_keys: bool = True) -> Engine:
+    """Create an engine. `foreign_keys=False` is only for SQLite schema migrations."""
+    if not url.startswith("sqlite"):
+        return create_engine(url, pool_size=10, max_overflow=20, pool_pre_ping=True)
 
-        @event.listens_for(eng, "connect")
-        def _enable_foreign_keys(dbapi_conn, _record):
-            dbapi_conn.execute("PRAGMA foreign_keys=ON")  # SQLite ignores FKs by default
+    # Streamlit reruns scripts on different threads; SQLite needs this to share a file.
+    eng = create_engine(url, connect_args={"check_same_thread": False})
 
-        return eng
-    return create_engine(url, pool_size=10, max_overflow=20, pool_pre_ping=True)
+    @event.listens_for(eng, "connect")
+    def _on_connect(dbapi_conn, _record):
+        # Python's sqlite3 driver doesn't wrap schema changes (DDL) in transactions, so a
+        # failed migration could be left half-applied. Take over BEGIN ourselves (the
+        # SQLAlchemy-documented recipe) so every transaction, DDL included, is atomic.
+        dbapi_conn.isolation_level = None
+        dbapi_conn.execute(f"PRAGMA foreign_keys={'ON' if foreign_keys else 'OFF'}")
+
+    @event.listens_for(eng, "begin")
+    def _on_begin(conn):
+        conn.exec_driver_sql("BEGIN")
+
+    return eng
 
 
 engine = make_engine(config.app_config.DATABASE_URL)
